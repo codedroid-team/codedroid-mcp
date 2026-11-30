@@ -1,14 +1,15 @@
 /**
- * claude-plugin/, what the Claude plugin directory lists: the same skills as skills/, the same
- * version as the package, a remote MCP server and nothing that runs on the user's computer, in
- * the file types the directory accepts from anyone (text, SVG, PNG, JPEG, GIF, WebP, fonts).
+ * claude-plugin/, what the Claude plugin directory lists: the directory's copy of two skills, the
+ * same version as the package, CodeDroid's hosted server scoped to testing the user's own app,
+ * and no local server, in the file types the directory accepts from anyone (text, SVG, PNG, JPEG,
+ * GIF, WebP, fonts). Nothing in it names a tool the scoped server lacks or the local bridge.
  *
  * Run: node test/claude-plugin.test.mjs (after node scripts/sync-claude-plugin.mjs)
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { SKILLS } from "../src/skill.js";
+import { DIRECTORY_SKILLS, DIRECTORY_TOOLS, directorySkill } from "../scripts/directory-skills.mjs";
 import { VERSION } from "../src/version.js";
 
 const root = new URL("../", import.meta.url);
@@ -23,7 +24,8 @@ const manifest = JSON.parse(read(new URL(".claude-plugin/plugin.json", plugin)))
 assert.equal(manifest.name, "codedroid");
 assert.equal(manifest.version, VERSION, "claude-plugin/ and package.json: run scripts/sync-claude-plugin.mjs");
 const local = JSON.parse(read(new URL(".claude-plugin/plugin.json", root)));
-for (const field of ["displayName", "author", "homepage", "repository", "license", "icon", "privacyPolicyUrl"]) {
+// author and homepage point at the testing pages, not the general app's.
+for (const field of ["displayName", "repository", "license", "icon", "privacyPolicyUrl"]) {
   assert.deepEqual(manifest[field], local[field], `${field}: the two plugins say the same`);
 }
 // The portal warns on fields the plugins reference does not list; the listing form takes these.
@@ -37,20 +39,31 @@ const mcp = JSON.parse(read(new URL(".mcp.json", plugin)));
 assert.deepEqual(Object.keys(mcp.mcpServers), ["codedroid"]);
 const server = mcp.mcpServers.codedroid;
 assert.equal(server.type, "http");
-assert.match(server.url, /^https:\/\/[a-z0-9.-]+\.codedroid\.com\/mcp$/, "a remote server, over https");
+assert.equal(server.url, "https://orchestrator.codedroid.com/mcp/test", "the hosted server scoped to testing the user's own app");
 assert.ok(!("command" in server), "nothing runs on the user's computer");
 assert.ok(!("headers" in server), "no credential travels in headers: the server's OAuth signs the user in");
 
-// The same skills, byte for byte.
-for (const name of SKILLS) {
-  const dir = new URL(`skills/${name}/`, root);
-  for (const file of files(dir)) {
-    const source = new URL(file, dir);
-    assert.equal(read(new URL(`skills/${name}/${file}`, plugin)), read(source), `claude-plugin/skills/${name}/${file} differs: run scripts/sync-claude-plugin.mjs`);
-  }
+// The directory's copy of each skill, made from skills/.
+for (const name of DIRECTORY_SKILLS) {
+  const source = read(new URL(`skills/${name}/SKILL.md`, root));
+  assert.equal(read(new URL(`skills/${name}/SKILL.md`, plugin)), directorySkill(name, source), `claude-plugin/skills/${name} differs: run scripts/sync-claude-plugin.mjs`);
 }
 const shipped = fs.readdirSync(new URL("skills/", plugin)).filter((f) => !OS_JUNK.has(f));
-assert.deepEqual([...shipped].sort(), [...SKILLS].sort(), "claude-plugin/skills/ and SKILLS differ");
+assert.deepEqual([...shipped].sort(), [...DIRECTORY_SKILLS].sort(), "claude-plugin/skills/ and DIRECTORY_SKILLS differ");
+
+// Every tool the text names is one the scoped server has; nothing points at the local bridge, a
+// CodeDroid task or a package to download.
+const phoneTools = JSON.parse(read(new URL("test/fixtures/phone-tools.json", root))).tools.map((t) => t.name);
+// `adb` is the SDK's command too, which the skills run with Claude's shell.
+const bridgeOnly = ["install_apk", "codedroid_status", "codedroid_setup_phone", "batch", "record_start", "record_stop", "run_flow", "screencast"];
+const outOfScope = [...phoneTools, ...bridgeOnly].filter((t) => !DIRECTORY_TOOLS.has(t));
+assert.ok(outOfScope.includes("run_task") && outOfScope.includes("clipboard"));
+const forbidden = [/local bridge/i, /@codedroid\/mcp/, /\bnpx\b/, /nothing (is installed or )?runs? on your computer/i, /claude mcp add/];
+for (const file of files(plugin).filter((f) => /\.(md|json)$/.test(f))) {
+  const text = read(new URL(file, plugin));
+  for (const tool of outOfScope) assert.ok(!text.includes(`\`${tool}\``), `claude-plugin/${file} names \`${tool}\`, which the directory plugin does not have`);
+  for (const pattern of forbidden) assert.ok(!pattern.test(text), `claude-plugin/${file}: ${pattern}`);
+}
 assert.equal(read(new URL("LICENSE", plugin)), read(new URL("LICENSE", root)));
 assert.ok(fs.readFileSync(new URL("assets/icon.png", plugin)).equals(fs.readFileSync(new URL("assets/icon.png", root))));
 

@@ -1,63 +1,78 @@
 # CodeDroid
 
-Let Claude use your Android phone. Read the screen, tap and type, open apps, take screenshots,
-hand CodeDroid's own phone agent a whole task, and verify the Android app you are building on a
-real device, through [CodeDroid](https://play.google.com/store/apps/details?id=com.codedroid.agent).
+Test the Android app you are building on your own Android phone. Claude builds and installs your
+debug build, opens it on the phone, reads each screen, taps and types through the screens your
+change touches, checks the logs for crashes, and tells you what it saw, through
+[CodeDroid](https://www.codedroid.com/claude).
 
-This plugin connects Claude to CodeDroid's server over HTTPS. Nothing is installed or run on
-your computer. Your phone and computer can be on different networks.
+The plugin's tools act only in the app under test: an app on the phone built for debugging
+(`android:debuggable`), and the system screens it opens, such as permission prompts and the
+installer. They do not open, read or type into your other apps.
 
 ## Get started
 
-1. Install CodeDroid on your phone from [Google Play](https://play.google.com/store/apps/details?id=com.codedroid.agent), sign in
-   with Google, and turn on its accessibility service when it asks.
+1. Install CodeDroid on your phone from
+   [Google Play](https://play.google.com/store/apps/details?id=com.codedroid.agent), sign in with
+   Google, and turn on its accessibility service when it asks.
 2. Install this plugin. The first time Claude uses it, sign in with the same Google account.
 3. On the phone, tap **Allow** when CodeDroid asks whether Claude may use it.
+4. For installing builds, logs and instrumentation tests, have the Android SDK's `adb` on your
+   computer and the phone on USB or Wireless debugging. Without it, Claude can still drive and
+   check an app that is already installed.
 
-Then ask Claude:
+Then ask Claude, from your Android project:
 
-> Read the screen on my phone and describe what is open.
+> Build the debug app, install it on my phone, and check the change I just made to the sign-in screen.
 
-- "Open Android Settings and check the Android version."
-- "Open my app, navigate to sign-in, and take a screenshot."
-- "Run the sign-up flow in my app and tell me where it breaks."
+- "Open my app on the phone, go to Settings, and take a screenshot of the new toggle."
+- "Run the sign-up flow in my app on the phone and tell me where it breaks."
+- "Reproduce the crash when I rotate the checkout screen, and show me the stack trace."
 
 ## What it includes
 
-- **MCP tools** to read the screen, take screenshots, tap, type, swipe, open apps, and hand
-  CodeDroid's agent a multi-step task, on one phone or several on your account
+- **MCP tools**, from CodeDroid's hosted server: read the screen, take screenshots, tap, type,
+  swipe, press Back or Home, and open the app under test, on one phone or several on your account
   (`codedroid_devices` lists them).
-- **Skills**: `codedroid-phone` teaches Claude to drive the phone one checked step at a time;
-  `test-on-device` walks it through building, installing and verifying an Android app change;
-  `app-e2e` explores an app, writes a test PRD, critical user journeys and test cases into its
-  repo, runs them on the phone and writes a report, with `app-e2e-rerun`, `app-e2e-bug` and
-  `app-e2e-maintain` to keep them current.
+- **Skills**: `codedroid-phone` teaches Claude to drive the app one checked step at a time;
+  `test-on-device` walks it through building, installing and verifying an Android app change.
 
-Installing builds and reading logs with adb happen on your computer, so they are not part of
-this plugin. For those, install the local version with
-`npx -y @codedroid/mcp setup`, which also works with Codex, Cursor, VS Code and other clients.
-See the [reference](https://github.com/codedroid-team/codedroid-mcp/blob/main/docs/reference.md).
+## What runs on your computer
+
+The plugin installs nothing on your computer and declares no local server. The `test-on-device`
+skill asks Claude to run these with its own shell tool, and Claude Code asks you before each one
+unless you have allowed it:
+
+- your project's build, for example `./gradlew :app:assembleDebug`;
+- `adb`, when the phone is on USB or Wireless debugging: `adb install` for the build, `adb logcat`
+  for crashes, `adb shell am instrument` for instrumentation tests, and `adb shell` settings for
+  rotation and dark theme, which it puts back afterwards.
 
 ## Privacy and security
 
-Claude signs in to CodeDroid with your Google account (OAuth; Claude never sees your password)
-and holds a token you can revoke from CodeDroid on the phone: **Settings > Computers**. Tool
-calls go over TLS to the CodeDroid server, `orchestrator.codedroid.com`, which relays them to
-your phone: screen contents, screenshots, text Claude asks it to type, clipboard reads and
-writes, and task progress. The phone asks you to **Allow** Claude the first time, shows when it
-is in use, and can stop or revoke it.
+Claude signs in to CodeDroid with your Google account over OAuth; Claude does not receive your
+Google password. The token it holds can be revoked from CodeDroid on the phone: **Settings >
+Computers**.
+
+Tool calls go over TLS to CodeDroid's server, `orchestrator.codedroid.com`, which relays them to
+your phone. What they carry: the screen contents and screenshots of the app under test, and the
+text Claude types into it. The relay passes them through without storing them. Claude, and so
+Anthropic, receives what the tools return, as with any tool. This plugin has no tool that runs
+CodeDroid's own phone agent, so its tool calls are not sent to CodeDroid's AI model provider.
+
+The tools that tap, type, swipe or open an app are marked as changing things on your phone
+(`destructiveHint`); the ones that only read are marked read-only. The phone asks you to
+**Allow** Claude the first time, shows when it is in use, and has a **Stop** button that
+disconnects it.
 
 CodeDroid keeps usage records under your account: connecting, and for each tool call its name,
 whether it worked, its error code and how long it took. Usage records never include tool
-arguments, screen contents, or text you type. When Claude calls `run_task`, the instruction
-runs on your phone with CodeDroid's servers and our AI model provider (OpenAI); CodeDroid keeps
-task content no longer than 30 days. CodeDroid is not intended for users under 18. See the
-[privacy policy](https://www.codedroid.com/privacy) and [terms](https://www.codedroid.com/terms).
+arguments, screen contents or text Claude types. CodeDroid is not intended for users under 18. See
+the [privacy policy](https://www.codedroid.com/privacy) and [terms](https://www.codedroid.com/terms).
 
 ## Need help?
 
-[Open an issue](https://github.com/codedroid-team/codedroid-mcp/issues), or revoke and
-reconnect from **CodeDroid > Settings > Computers** on the phone.
+[Open an issue](https://github.com/codedroid-team/codedroid-mcp/issues), or revoke and reconnect
+from **CodeDroid > Settings > Computers** on the phone.
 
 ## License
 

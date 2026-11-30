@@ -30,7 +30,7 @@ inputs:
   version:
     description: The @codedroid/mcp version to run
     required: false
-    default: "0.1.25"
+    default: "0.1.26"
 runs:
   using: composite
   steps:

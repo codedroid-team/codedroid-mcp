@@ -1,20 +1,21 @@
 {
   "name": "codedroid",
   "displayName": "CodeDroid",
-  "version": "0.1.25",
-  "description": "Your Android phone, through CodeDroid: read the screen, tap and type, hand CodeDroid a whole task, and verify app changes on the device. Signs in with your CodeDroid account; nothing runs on your computer.",
+  "version": "0.1.26",
+  "description": "Test the Android app you are building on your own phone: Claude builds and installs it, taps and types through the screens your change touches, checks the logs, and reports what it saw. The tools act only in the app under test.",
   "author": {
     "name": "CodeDroid",
-    "url": "https://play.google.com/store/apps/details?id=com.codedroid.agent"
+    "url": "https://www.codedroid.com"
   },
-  "homepage": "https://play.google.com/store/apps/details?id=com.codedroid.agent",
+  "homepage": "https://www.codedroid.com/claude",
   "repository": "https://github.com/codedroid-team/codedroid-mcp",
   "license": "MIT",
   "keywords": [
     "android",
-    "mobile",
     "testing",
-    "device"
+    "mobile",
+    "qa",
+    "adb"
   ],
   "icon": "./assets/icon.png",
   "privacyPolicyUrl": "https://www.codedroid.com/privacy"

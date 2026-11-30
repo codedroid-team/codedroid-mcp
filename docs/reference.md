@@ -225,9 +225,8 @@ installation method per client to avoid registering the tools twice.
 ### Remote server (Claude.ai, Claude Desktop, Cowork, Claude Code)
 
 CodeDroid's server is also an MCP server, at `https://orchestrator.codedroid.com/mcp`
-(Streamable HTTP, OAuth). It is what Claude's directory lists, as the **CodeDroid** plugin
-(`claude-plugin/` in this repository: the skills and that URL) and as a connector. Any client
-that speaks Streamable HTTP with OAuth can add it by URL; in Claude Code:
+(Streamable HTTP, OAuth). Any client that speaks Streamable HTTP with OAuth can add it by URL;
+in Claude Code:
 
 ```bash
 claude mcp add --transport http codedroid https://orchestrator.codedroid.com/mcp
@@ -238,6 +237,15 @@ reaches every phone on the account, and the phone asks you to **Allow** the clie
 time. The phone tools and `codedroid_devices` are there; `adb`, `install_apk`, `codedroid_status`
 and `codedroid_setup_phone` run on your computer and are not. Revoke a client from
 **CodeDroid > Settings > Computers** on the phone.
+
+Claude's plugin directory lists **CodeDroid** from `claude-plugin/` in this repository, a plugin for
+testing your own app. It declares `https://orchestrator.codedroid.com/mcp/test`, the same server
+scoped by the phone: no `run_task`, `get_task`, `answer_task`, `cancel_task`, `clipboard` or
+`notifications`, and the screen tools read and act only while a debuggable app, or a system screen
+it opened, is in front (`out_of_scope` otherwise). Its skills are `codedroid-phone` and
+`test-on-device`, made from `skills/` by `scripts/sync-claude-plugin.mjs`, which drops the passages
+between `<!-- directory:omit -->` and `<!-- /directory:omit -->`. The directory checks every commit
+to `main` that changes it, so a merge is a resubmission.
 
 ### Setup command
 
