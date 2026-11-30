@@ -541,6 +541,8 @@ if (process.getuid?.() !== 0) {
   fs.mkdirSync(path.join(dir, "reports", day), { recursive: true });
   fs.mkdirSync(path.join(dir, "reports", "2020-01-01"));
   fs.writeFileSync(path.join(dir, "reports", "2020-01-01", "usage.json"), "{}"); // no runs list: holds nothing
+  fs.mkdirSync(path.join(dir, "reports", "2020-01-02"));
+  fs.writeFileSync(path.join(dir, "reports", "2020-01-02", "usage.json"), JSON.stringify({ runs: [{ step: "hand-added" }] })); // a hand-added run
   fs.appendFileSync(path.join(dir, "usage.jsonl"), "cut off\n");
   usageStart({ dir, step: "run", now: T0, session: SID });
   usageStop({ dir, now: T0 + 30_000, claudeDir });
@@ -566,6 +568,64 @@ if (process.getuid?.() !== 0) {
   assert.ok(r.lines[0].includes(`Saved to ${path.join(dir, "usage.jsonl")} and ${path.join(dir, "reports", localDay(T0 + 1_000), "usage.json")}.`), r.lines[0]);
   usageStart({ dir, step: "prd", now: T0, session: SID });
   assert.doesNotMatch(usageStop({ dir, now: T0 + 1_000, claudeDir }).lines[0], /cache reads/, "no cache reads, no note");
+}
+
+// A usage.jsonl without a final newline (a hand edit) gets the new record on its own line.
+{
+  const dir = fresh();
+  fs.writeFileSync(path.join(dir, "usage.jsonl"), JSON.stringify({ step: "explore", started: at(0) }));
+  usageStart({ dir, step: "prd", now: T0, session: null });
+  usageStop({ dir, now: T0 + 1_000, claudeDir });
+  assert.deepEqual(fs.readFileSync(path.join(dir, "usage.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).step), ["explore", "prd"]);
+}
+
+// An open-run file holding JSON that is not a run (null, a number) is no open run: exit 2, no throw.
+for (const body of ["null", "3", "[]"]) {
+  const dir = fresh();
+  fs.writeFileSync(path.join(dir, ".usage-run.json"), body);
+  const r = usageStop({ dir, now: T0, claudeDir });
+  assert.equal(r.code, 2, body);
+  assert.match(r.lines[0], /No run is being recorded/);
+  assert.ok(!fs.existsSync(path.join(dir, "usage.jsonl")));
+}
+
+// The record goes to the newest report folder made for a day the step ran on: one named for the start day when
+// the step crosses local midnight, and a rerun's reports/<date>-<what>/.
+{
+  const local = (d, h, m = 0) => new Date(2026, 10, d, h, m).getTime();
+  const dir = fresh();
+  const mk = (f) => fs.mkdirSync(path.join(dir, "reports", f), { recursive: true });
+  const steps = (f) => JSON.parse(fs.readFileSync(path.join(dir, "reports", f, "usage.json"), "utf8")).runs.map((r) => r.step);
+  mk("2026-10-01"); // another day: never chosen
+  usageStart({ dir, step: "run", now: local(29, 23, 40), session: null });
+  mk("2026-11-29");
+  mk("2026-12-25"); // made later, but dated after the stop day: not chosen
+  usageStop({ dir, now: local(30, 0, 20), claudeDir });
+  assert.deepEqual(steps("2026-11-29"), ["run"], "the run that crossed midnight is in the report it wrote");
+  mk("2026-11-30"); // an earlier report the same day: the newer rerun folder wins
+  usageStart({ dir, step: "rerun", now: local(30, 10), session: null });
+  mk("2026-11-30-smoke");
+  usageStop({ dir, now: local(30, 11), claudeDir });
+  assert.deepEqual(steps("2026-11-30-smoke"), ["rerun"], "a rerun's cost is on its own report");
+  for (const f of ["2026-10-01", "2026-12-25", "2026-11-30"]) assert.ok(!fs.existsSync(path.join(dir, "reports", f, "usage.json")), f);
+  // A later full run's report brings in the records no report holds.
+  usageStart({ dir, step: "rerun", now: local(31, 9), session: null });
+  usageStop({ dir, now: local(31, 9, 30), claudeDir }); // no report folder for Dec 1 yet: log only
+  fs.mkdirSync(path.join(dir, "reports", "notes")); // not a report folder: ignored
+  usageStart({ dir, step: "run", now: local(31, 10), session: null });
+  mk("2026-12-01");
+  usageStop({ dir, now: local(31, 11), claudeDir });
+  assert.deepEqual(steps("2026-12-01"), ["rerun", "run"]);
+}
+// A report path that is a file is not chosen.
+{
+  const dir = fresh();
+  fs.mkdirSync(path.join(dir, "reports"));
+  fs.writeFileSync(path.join(dir, "reports", localDay(T0)), "not a folder");
+  usageStart({ dir, step: "run", now: T0, session: null });
+  const r = usageStop({ dir, now: T0 + 1_000, claudeDir });
+  assert.equal(r.code, 0, r.lines.join("\n"));
+  assert.doesNotMatch(r.lines[0], /reports/);
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

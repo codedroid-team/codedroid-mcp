@@ -132,7 +132,11 @@ const folder = (dir) => (fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? 
 /** Write `text` to `full` through a temp file and a rename, never through a link or outside root. */
 function safeWrite(root, full, text, { append = false } = {}) {
   if (escapesRoot(root, full) || notRegular(full)) throw new Error(`${path.relative(root, full)} is a link, not a regular file, or leads outside ${root}`);
-  const body = append && fs.existsSync(full) ? fs.readFileSync(full, "utf8") + text : text;
+  let body = text;
+  if (append && fs.existsSync(full)) {
+    const old = fs.readFileSync(full, "utf8");
+    body = (old && !old.endsWith("\n") ? `${old}\n` : old) + text; // a hand edit may drop the last newline
+  }
   const tmp = `${full}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, body, { flag: "wx" });
   fs.renameSync(tmp, full);
@@ -232,12 +236,37 @@ function unreported(root, rec) {
   return out;
 }
 
+const REPORT_DIR = /^(\d{4}-\d{2}-\d{2})(-.+)?$/;
+
+/**
+ * The report folder a step's record belongs in: the newest reports/<date>/ or reports/<date>-<what>/ (a rerun's)
+ * dated between the step's start and stop days, so a step that crosses midnight still finds its report. Null if none.
+ */
+function reportDir(root, from, now) {
+  const lo = localDay(from), hi = localDay(now);
+  let names = [];
+  try { names = fs.readdirSync(path.join(root, "reports")); } catch { /* no reports */ }
+  let best = null, newest = -Infinity;
+  for (const name of names) {
+    const d = REPORT_DIR.exec(name)?.[1];
+    if (!d || d < lo || d > hi) continue;
+    const st = fs.lstatSync(path.join(root, "reports", name));
+    if (!st.isDirectory()) continue;
+    const t = st.birthtimeMs || st.ctimeMs;
+    if (t >= newest) { best = name; newest = t; }
+  }
+  return best;
+}
+
 export function usageStop({ dir, now = Date.now(), claudeDir = defaultClaudeDir() }) {
   const root = folder(dir);
   if (!root) return { code: 2, lines: [`No such folder: ${dir}`] };
   const runFile = path.join(root, RUN);
   let run;
-  try { run = JSON.parse(fs.readFileSync(runFile, "utf8")); } catch { return { code: 2, lines: [`No run is being recorded in ${dir}: run \`codedroid-mcp e2e usage start <step>\` first.`] }; }
+  try {
+    run = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    if (typeof run?.started !== "string") throw new Error("not a run");
+  } catch { return { code: 2, lines: [`No run is being recorded in ${dir}: run \`codedroid-mcp e2e usage start <step>\` first.`] }; }
   const from = Date.parse(run.started);
   const session = typeof run.session === "string" && SESSION.test(run.session) ? run.session : null;
   const rec = { step: String(run.step), started: run.started, ended: new Date(now).toISOString(), wall_s: Math.max(0, Math.round((now - from) / 1000)), session, client: session ? "claude-code" : null };
@@ -254,10 +283,9 @@ export function usageStop({ dir, now = Date.now(), claudeDir = defaultClaudeDir(
   const saved = [path.join(dir, LOG)];
   try { safeWrite(root, path.join(root, LOG), JSON.stringify(rec) + "\n", { append: true }); } catch (e) { return { code: 2, lines: [`Cannot write ${LOG}: ${e.code ?? e.message}`] }; }
   fs.rmSync(runFile, { force: true });
-  const day = localDay(now);
-  const dayDir = path.join(root, "reports", day);
-  if (fs.existsSync(dayDir) && fs.statSync(dayDir).isDirectory()) {
-    const full = path.join(dayDir, "usage.json");
+  const day = reportDir(root, from, now);
+  if (day) {
+    const full = path.join(root, "reports", day, "usage.json");
     let doc;
     try {
       doc = fs.existsSync(full) ? JSON.parse(fs.readFileSync(full, "utf8")) : { runs: unreported(root, rec) };

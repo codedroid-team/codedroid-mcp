@@ -513,9 +513,10 @@ stop.`, and then builds the pages. A record whose transcript is gone (another co
 pending; a file it cannot parse is left alone. It refuses to write through a link (exit 2).
 
 The record is appended to `<dir>/usage.jsonl`, and added to `runs` in
-`<dir>/reports/<YYYY-MM-DD>/usage.json` (the local date) when that folder exists. The stop that
-creates a day's `usage.json` starts it with the records of `usage.jsonl` that no report's
-`usage.json` holds yet (the steps that ran before the report folder existed). The report page
+`usage.json` of the newest report folder, `<dir>/reports/<YYYY-MM-DD>/` or a rerun's
+`<YYYY-MM-DD>-<what>/`, dated from the step's start day to its stop day (local dates), when there is
+one. The stop that creates a folder's `usage.json` starts it with the records of `usage.jsonl` that
+no report's `usage.json` holds yet (the steps that ran before the report folder existed). The report page
 shows that file as a "Cost of this run" table with a total, and `e2e report --check` calls the page
 stale when it changes. Exit codes: 0 when saved, 2 for a usage error, a folder that does not exist,
 `stop` with no open run, a file it cannot write, or a `usage.json` it cannot read (the run is still
