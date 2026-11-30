@@ -241,8 +241,8 @@ and `codedroid_setup_phone` run on your computer and are not. Revoke a client fr
 Claude's plugin directory lists **CodeDroid** from `claude-plugin/` in this repository, a plugin for
 testing your own app. It declares `https://orchestrator.codedroid.com/mcp/test`, the same server
 scoped by the phone: no `run_task`, `get_task`, `answer_task`, `cancel_task`, `clipboard` or
-`notifications`, and the screen tools read and act only while a debuggable app, or a system screen
-it opened, is in front (`out_of_scope` otherwise). Its skills are `codedroid-phone` and
+`notifications`, and the screen tools read and act only while a debuggable app, or a permission
+prompt, installer screen or system dialog, is in front (`out_of_scope` otherwise). Its skills are `codedroid-phone` and
 `test-on-device`, made from `skills/` by `scripts/sync-claude-plugin.mjs`, which drops the passages
 between `<!-- directory:omit -->` and `<!-- /directory:omit -->`. The directory checks every commit
 to `main` that changes it, so a merge is a resubmission.

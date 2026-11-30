@@ -6,8 +6,9 @@ change touches, checks the logs for crashes, and tells you what it saw, through
 [CodeDroid](https://www.codedroid.com).
 
 The plugin's tools act only in the app under test: an app on the phone built for debugging
-(`android:debuggable`), and the system screens it opens, such as permission prompts and the
-installer. They do not open, read or type into your other apps.
+(`android:debuggable`), and Android's own permission prompts, installer screens and system dialogs,
+such as those it opens. They do not open, read or type into your other apps; with one in front,
+they say only which app it is.
 
 ## Get started
 
