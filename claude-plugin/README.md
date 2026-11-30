@@ -3,7 +3,7 @@
 Test the Android app you are building on your own Android phone. Claude builds and installs your
 debug build, opens it on the phone, reads each screen, taps and types through the screens your
 change touches, checks the logs for crashes, and tells you what it saw, through
-[CodeDroid](https://www.codedroid.com/claude).
+[CodeDroid](https://www.codedroid.com).
 
 The plugin's tools act only in the app under test: an app on the phone built for debugging
 (`android:debuggable`), and the system screens it opens, such as permission prompts and the
@@ -67,7 +67,7 @@ disconnects it.
 CodeDroid keeps usage records under your account: connecting, and for each tool call its name,
 whether it worked, its error code and how long it took. Usage records never include tool
 arguments, screen contents or text Claude types. CodeDroid is not intended for users under 18. See
-the [privacy policy](https://www.codedroid.com/privacy) and [terms](https://www.codedroid.com/terms).
+the [privacy policy](https://www.codedroid.com/privacy#claude-plugin) and [terms](https://www.codedroid.com/terms).
 
 ## Need help?
 

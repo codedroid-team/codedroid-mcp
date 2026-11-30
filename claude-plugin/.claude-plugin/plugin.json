@@ -7,7 +7,7 @@
     "name": "CodeDroid",
     "url": "https://www.codedroid.com"
   },
-  "homepage": "https://www.codedroid.com/claude",
+  "homepage": "https://github.com/codedroid-team/codedroid-mcp/tree/main/claude-plugin",
   "repository": "https://github.com/codedroid-team/codedroid-mcp",
   "license": "MIT",
   "keywords": [
