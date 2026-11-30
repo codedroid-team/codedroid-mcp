@@ -244,6 +244,38 @@ try {
   assert.equal((await gone).code, 1001);
   assert.equal(hub.status().length, 0);
 
+  // Two starts at once for one phone: one server, one cast, the same URL.
+  const before = children.length;
+  const [one, two] = await Promise.all([tool.handler({ device: "R5CT1" }), tool.handler({ device: "R5CT1" })]);
+  assert.equal(one.isError, undefined, one.content[0].text);
+  assert.match(one.content[0].text, /^Streaming /);
+  assert.match(two.content[0].text, /^Already streaming .*576x1280/);
+  assert.equal(/https?:\/\/\S+/.exec(two.content[0].text)[0], /https?:\/\/\S+/.exec(one.content[0].text)[0]);
+  assert.equal(children.length, before + 1, "one scrcpy-server");
+  await tool.handler({ action: "stop" });
+
+  // adb failing before the server runs: the reply says so, and no rejection is left unhandled.
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  const unpushable = new ScreencastHub({
+    phones,
+    adb: async (args, opts) => {
+      if (args[0] === "push") throw new Error("device offline");
+      return adb(args, opts);
+    },
+    spawnShell,
+    serverJar: async () => "/fake/scrcpy-server",
+  });
+  unpushable.baseUrl = hub.baseUrl;
+  const offline = await createScreencastTool(unpushable).handler({ device: "emulator-5554" });
+  assert.equal(offline.isError, true);
+  assert.match(offline.content[0].text, /device offline/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  process.off("unhandledRejection", onUnhandled);
+  assert.deepEqual(unhandled, []);
+  await unpushable.close();
+
   // A server that never answers: the reply says so, with what it said.
   const silent = new ScreencastHub({
     phones,

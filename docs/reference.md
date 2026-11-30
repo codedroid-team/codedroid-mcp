@@ -113,7 +113,8 @@ works too. `max_fps` (1-60, default 30) and `max_size` (longest edge in pixels, 
 1280) shape a new stream; the bit rate is 4 Mbps.
 
 A stream nobody watches for two minutes stops by itself, as does one stopped with `action: "stop"`
-or Ctrl+C in the command. Secure windows (banking apps, some password fields) show black, as in
+or Ctrl+C in the command that started it; a stream another client started keeps running when the
+command ends. Secure windows (banking apps, some password fields) show black, as in
 `take_screenshot`. The page lives at `http://127.0.0.1:<port>/cast/<token>/` on the daemon: the
 token is random and the daemon answers loopback only, so nothing else on the computer or the
 network can watch.

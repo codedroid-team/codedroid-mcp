@@ -158,6 +158,8 @@ export class ScrcpySource {
     const started = new Promise((resolve, reject) => {
       this._firstFrame = { resolve, reject };
     });
+    // A failure before the await below rejects it with nobody listening yet; the catch rethrows it.
+    started.catch(() => {});
     try {
       await this._adb(["push", this._jar, SERVER_DEVICE_PATH], { serial: this.serial, timeout: ADB_TIMEOUT_MS });
       const forwarded = await this._adb(["forward", "tcp:0", `localabstract:${socketName(this._scid)}`], { serial: this.serial, timeout: ADB_TIMEOUT_MS });
@@ -343,6 +345,8 @@ export class ScreencastHub {
     this.baseUrl = null;
     /** serial → cast */
     this._casts = new Map();
+    /** serial → the start under way */
+    this._starting = new Map();
     this._byToken = new Map();
     this._wss = new WebSocketServer({ noServer: true });
     this._adbBinary = null;
@@ -391,11 +395,23 @@ export class ScreencastHub {
     if (!this.baseUrl) throw new Error("The daemon is not listening yet.");
     const settings = { maxFps: setting("maxFps", max_fps), maxSize: setting("maxSize", max_size), bitRate: DEFAULTS.bitRate };
     const target = await this.serialFor(device);
+    // A start under way for this phone: wait for it (sharing its error) rather than run a second server.
+    for (let pending; (pending = this._starting.get(target.serial)); ) await pending;
     const running = this._casts.get(target.serial);
     if (running) {
       this._touch(running);
       return this._describe(running, true);
     }
+    const launch = this._launch(target, settings);
+    this._starting.set(target.serial, launch);
+    try {
+      return this._describe(await launch, false);
+    } finally {
+      if (this._starting.get(target.serial) === launch) this._starting.delete(target.serial);
+    }
+  }
+
+  async _launch(target, settings) {
     if (this._ownSpawn) this._adbBinary ??= await findAdb(this._env);
     const jar = await this._serverJar();
     const source = new ScrcpySource({ ...target, jar, adb: this._adb, spawnShell: this._spawnShell, connect: this._connect, ...settings, log: this._log });
@@ -413,7 +429,7 @@ export class ScreencastHub {
       throw e;
     }
     this._touch(cast);
-    return this._describe(cast, false);
+    return cast;
   }
 
   _describe(cast, reused) {

@@ -509,12 +509,18 @@ async function main() {
       await client.close();
       fatal(message);
     }
-    process.stdout.write(`${message}\nPress Ctrl+C to stop it.\n`);
+    // Already running: another client's cast, shared, so this command leaves it to them.
+    const reused = message.startsWith("Already streaming");
+    process.stdout.write(`${message}\n${reused ? "It was already running, so it keeps running for its other viewers.\n" : "Press Ctrl+C to stop it.\n"}`);
     const url = /https?:\/\/\S+/.exec(message)?.[0];
     if (args.open && url) {
       const { spawn } = await import("child_process");
       const opener = process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
       spawn(opener[0], opener.slice(1), { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+    }
+    if (reused) {
+      await client.close();
+      return;
     }
     const stop = async () => {
       await client.callTool({ name: "screencast", arguments: { action: "stop", ...(device ? { device } : {}) } }, undefined, { timeout: 30_000 }).catch(() => {});
