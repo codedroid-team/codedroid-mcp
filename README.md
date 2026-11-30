@@ -41,10 +41,9 @@ you before installing anything.
 **Every client at once**: run `npx -y @codedroid/mcp setup` in your terminal. Or for one client:
 
 **Claude.ai, Claude Desktop, Cowork, or Claude Code without installing anything**: add
-CodeDroid from Claude's directory (the **CodeDroid** plugin, or the connector), then sign in
-with the Google account you use in the CodeDroid app. Nothing runs on your computer: Claude
-reaches your phone through CodeDroid's server, so there is no pairing, but no `adb` or
-`install_apk` either. In Claude Code you can also add it by URL:
+CodeDroid's hosted server by URL, then sign in with the Google account you use in the CodeDroid
+app. No server runs on your computer: Claude reaches your phone through CodeDroid's server, so
+there is no pairing, but no `adb` or `install_apk` either. In Claude Code:
 
 ```bash
 claude mcp add --transport http codedroid https://orchestrator.codedroid.com/mcp
@@ -155,9 +154,10 @@ Android platform-tools and a USB or wireless debugging connection. See [adb setu
 - **`install_apk`** to install a build from your computer, with no cable or shared network.
 - **An `adb` tool** that runs adb commands on your computer, to read logs and run tests. You can [turn it off](docs/reference.md#adb-setup).
 
-The flows, the screencast, the viewer and the last two run on your computer, so they come with the local install only. The directory's
-plugin has the phone tools and the skills; the connector, and adding the server by URL, have the
-phone tools alone. `claude-plugin/` in this repository is what the directory lists.
+The flows, the screencast, the viewer and the last two run on your computer, so they come with the local install only. Claude's
+directory lists `claude-plugin/` in this repository: a plugin for testing your own app, with the
+`codedroid-phone` and `test-on-device` skills and the hosted server at `/mcp/test`, whose tools act
+only in debuggable apps and have no `run_task`. Adding the server by URL gives the phone tools alone.
 
 ## Privacy and security
 

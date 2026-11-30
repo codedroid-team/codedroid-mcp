@@ -1,28 +1,27 @@
 ---
 name: test-on-device
-description: Verify an Android app change on the user's real Android phone - build, install, open, drive the changed screens with CodeDroid, check logcat for crashes, run instrumentation tests, and report what was seen. Use after changing Android app code, when asked to test, reproduce or verify something on a device, or before saying an Android change works. For an app's CUJs and test cases end to end, use app-e2e.
+description: Verify an Android app change on the user's real Android phone - build, install, open, drive the changed screens with CodeDroid, check logcat for crashes, run instrumentation tests, and report what was seen. Use after changing Android app code, when asked to test, reproduce or verify something on a device, or before saying an Android change works.
 ---
 
 # Testing an Android change on the phone
 
-You have two kinds of tools: CodeDroid's (`get_screen`, `tap`, `type_text`, `wait_for`,
-`take_screenshot`, ...), which see and drive the screen exactly as it is, and `adb`, which runs
-this computer's adb. Use `install_apk` to install; use adb to start and inspect; use CodeDroid to look and act.
-The codedroid-phone skill covers driving the screen.
+CodeDroid's tools (`get_screen`, `tap`, `type_text`, `wait_for`, `take_screenshot`, ...) see and
+drive the screen exactly as it is; the codedroid-phone skill covers them. adb, from the Android
+SDK on this computer, installs, starts and inspects the app. Use adb to install and inspect; use
+CodeDroid to look and act.
 
-If `adb` is not in your tool list, either CodeDroid is the remote connector (which has no
-`install_apk` or `adb`: the phones come through the user's account, see codedroid-phone) or the
-user turned it off (`--no-adb` or `CODEDROID_MCP_ADB=0`). Then run the adb commands below with
-your own shell tool when the phone is on this computer's adb (`adb devices -l` says), ask the
-user to run them otherwise, and read the steps that follow as what to do rather than which tool.
+When `adb` is not in your tool list (CodeDroid's hosted server has none), run the adb commands
+below with your own shell tool when the phone is on this computer's adb (`adb devices -l` says),
+ask the user to run them otherwise, and read the steps that follow as what to do rather than
+which tool. Without adb, CodeDroid's tools still drive and check the app: say in the report
+which checks adb would have made.
 
 ## 1. Know the phone
 
 CodeDroid reaches the phone through the CodeDroid server; adb needs it on this computer, over USB
-or Wireless debugging. Call `codedroid_status` (local bridge) or `codedroid_devices` (remote
-connector), then `device_info` for the phone's model and
+or Wireless debugging. Call `codedroid_devices`, then `device_info` for the phone's model and
 Android `user`, and `adb` `devices -l` to find the same model there. If adb lists none, go on
-without it, or ask the user to connect it for logs and instrumentation tests; if it lists several, pass the same `device` to `adb` as to the phone tools, or `-s <serial>` when two are the same model. On a phone with
+without it, or ask the user to connect it for logs and instrumentation tests; if it lists several, pass `-s <serial>`. On a phone with
 several users (a Googlebook runs as user 10), adb's `settings`, `content`, `pm grant` and
 `appops` default to user 0: add `--user <user>` to them. `adb install` covers every user.
 
@@ -30,12 +29,10 @@ several users (a Googlebook runs as user 10), adb's `settings`, `content`, `pm g
 
 1. Build with the project's own task, e.g. `./gradlew :app:assembleDebug` (check the module and
    variant names in the project first).
-2. Install with `install_apk`: `app/build/outputs/apk/debug/app-debug.apk`. It needs no cable, keeps
-   the app's data, and says what went in. A signature mismatch means the phone has another build:
-   ask the user before removing it, which deletes the app's data. On a phone attached to adb,
-   `install -r -g <apk>` also grants the runtime permissions. Without `install_apk` (the remote
-   connector), that adb command is how to install: run it yourself if the phone is on this
-   computer's adb, or ask the user to.
+2. Install `app/build/outputs/apk/debug/app-debug.apk`. On a phone attached to adb, `adb`
+   `install -r -g <apk>` keeps the app's data and grants its runtime permissions: run it yourself if the phone is on this computer's adb,
+   or ask the user to. A signature mismatch means the phone has another build: ask the user before
+   removing it, which deletes the app's data.
 3. If the phone is on adb, `adb` `logcat -c` to clear the logs, so what you read later is from this run.
 
 ## 3. Open it and drive the change
@@ -62,23 +59,16 @@ several users (a Googlebook runs as user 10), adb's `settings`, `content`, `pm g
 ## 5. Instrumentation tests
 
 `adb` `shell am instrument -w -r -e class <fully.qualified.TestClass> <test-package>/androidx.test.runner.AndroidJUnitRunner`
-with `timeout_s` set for the run (install the test APK first:
-`./gradlew :app:installDebugAndroidTest`). The reply sums up the run: the counts and each failure's
-stack. An error means the run itself did not finish (a crash, a timeout, no tests ran), so read the
+(install the test APK first:
+`./gradlew :app:installDebugAndroidTest`). If the run itself did not finish (a crash, a timeout, no tests ran), read the
 crash buffer as in section 4. Tests that use UiAutomator suspend CodeDroid's accessibility
-while they run: call `codedroid_status` before using its tools again.
+while they run: call `device_info` before using its tools again.
 
-## 6. CUJ test cases
-
-An app's journeys and test cases, and running them all with a report, are the app-e2e skills'
-(`e2e/` in the app's repo). To check one change against them, run just the cases for the journeys
-it touches, as app-e2e-rerun's "The cases a change touches" says.
-
-## 7. Report
+## 6. Report
 
 Say what you checked and what you saw, step by step, and whether the change works. Include a
 screenshot when the change is visual (`take_screenshot`; if CodeDroid is suspended, `adb`
-`exec-out screencap -p` with `save_to`), and the crash's stack trace (from `logcat -d -b crash`)
+`exec-out screencap -p` into a file), and the crash's stack trace (from `logcat -d -b crash`)
 when there was one. If something could not be checked (the phone was locked, a screen could not
 be reached), say so rather than guessing.
 

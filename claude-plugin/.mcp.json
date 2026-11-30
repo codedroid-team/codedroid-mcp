@@ -2,7 +2,7 @@
   "mcpServers": {
     "codedroid": {
       "type": "http",
-      "url": "https://orchestrator.codedroid.com/mcp"
+      "url": "https://orchestrator.codedroid.com/mcp/test"
     }
   }
 }
