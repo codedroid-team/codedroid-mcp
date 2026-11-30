@@ -60,8 +60,7 @@ several users (a Googlebook runs as user 10), adb's `settings`, `content`, `pm g
 
 `adb` `shell am instrument -w -r -e class <fully.qualified.TestClass> <test-package>/androidx.test.runner.AndroidJUnitRunner`
 (install the test APK first:
-`./gradlew :app:installDebugAndroidTest`). The reply sums up the run: the counts and each failure's
-stack. An error means the run itself did not finish (a crash, a timeout, no tests ran), so read the
+`./gradlew :app:installDebugAndroidTest`). If the run itself did not finish (a crash, a timeout, no tests ran), read the
 crash buffer as in section 4. Tests that use UiAutomator suspend CodeDroid's accessibility
 while they run: call `device_info` before using its tools again.
 

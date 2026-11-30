@@ -23,8 +23,7 @@ Several phones can be on the account. `codedroid_devices` lists
 them right away with each one's id, model, link state and `status`: `available`, `in_use` (its
 `lease` says who holds it, what for, and `frees_in_s`) or `offline`. With more than one, pass `device`
 on every phone tool call. It can be the id, or the model or part of it ("Pixel") when that names
-only one phone. If the user hasn't said which phone, take an available one with `claim_device`
-and `device` "any", or ask them. A phone that is offline doesn't affect the others.
+only one phone. If the user hasn't said which phone, `claim_device` an `available` one, or ask them. A phone that is offline doesn't affect the others.
 
 ## Look, act, check
 
@@ -109,8 +108,7 @@ minutes, and every other caller gets `in_use` until you stop using it.
 
 - For a job of more than a few steps (a test case, a flow, a bug repro), call `claim_device` first
   with a `purpose` ("checkout e2e, TC-04"), and `idle_minutes` if you will think or wait long
-  between calls. With several phones, `device` "any" takes whichever is available and says its id:
-  pass that id on every call after.
+  between calls.
 - Call `release_device` as soon as the job is done, so the next agent need not wait out the hold.
   A session that ends lets go of its phones by itself.
 - The person at the phone can end any hold with Stop. If a call then answers `in_use` or "Stopped

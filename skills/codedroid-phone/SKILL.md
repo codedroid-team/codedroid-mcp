@@ -45,8 +45,8 @@ Several phones can be on the account<!-- directory:omit --> or paired with one c
 them right away with each one's id, model, link state and `status`: `available`, `in_use` (its
 `lease` says who holds it, what for, and `frees_in_s`) or `offline`. With more than one, pass `device`
 on every phone tool call. It can be the id, or the model or part of it ("Pixel") when that names
-only one phone. If the user hasn't said which phone, take an available one with `claim_device`
-and `device` "any", or ask them.<!-- directory:omit --> Each phone has its own screen, tasks and task ids, so pass the
+only one phone. If the user hasn't said which phone, `claim_device` an `available` one<!-- directory:omit -->
+(local bridge: `device` "any" takes one)<!-- /directory:omit -->, or ask them.<!-- directory:omit --> Each phone has its own screen, tasks and task ids, so pass the
 same `device` to `get_task` as to its `run_task`.<!-- /directory:omit --> A phone that is offline doesn't affect the others.
 
 ## Look, act, check
@@ -212,8 +212,8 @@ minutes, and every other caller gets `in_use` until you stop using it.
 
 - For a job of more than a few steps (a test case, a flow, a bug repro), call `claim_device` first
   with a `purpose` ("checkout e2e, TC-04"), and `idle_minutes` if you will think or wait long
-  between calls. With several phones, `device` "any" takes whichever is available and says its id:
-  pass that id on every call after.
+  between calls.<!-- directory:omit --> Local bridge, with several phones: `device` "any" takes whichever is
+  available and says its id; pass that id on every call after.<!-- /directory:omit -->
 - Call `release_device` as soon as the job is done, so the next agent need not wait out the hold.
   A session that ends lets go of its phones by itself.
 - The person at the phone can end any hold with Stop. If a call then answers `in_use` or "Stopped

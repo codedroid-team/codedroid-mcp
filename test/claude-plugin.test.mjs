@@ -58,7 +58,7 @@ const phoneTools = JSON.parse(read(new URL("test/fixtures/phone-tools.json", roo
 const bridgeOnly = ["install_apk", "codedroid_status", "codedroid_setup_phone", "batch", "record_start", "record_stop", "run_flow", "screencast"];
 const outOfScope = [...phoneTools, ...bridgeOnly].filter((t) => !DIRECTORY_TOOLS.has(t));
 assert.ok(outOfScope.includes("run_task") && outOfScope.includes("clipboard"));
-const forbidden = [/local bridge/i, /@codedroid\/mcp/, /\bnpx\b/, /nothing (is installed or )?runs? on your computer/i, /claude mcp add/];
+const forbidden = [/local bridge/i, /`device` "any"/, /@codedroid\/mcp/, /\bnpx\b/, /nothing (is installed or )?runs? on your computer/i, /claude mcp add/];
 for (const file of files(plugin).filter((f) => /\.(md|json)$/.test(f))) {
   const text = read(new URL(file, plugin));
   for (const tool of outOfScope) assert.ok(!text.includes(`\`${tool}\``), `claude-plugin/${file} names \`${tool}\`, which the directory plugin does not have`);
