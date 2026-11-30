@@ -28,9 +28,10 @@ const local = JSON.parse(read(new URL(".claude-plugin/plugin.json", root)));
 for (const field of ["displayName", "repository", "license", "icon", "privacyPolicyUrl"]) {
   assert.deepEqual(manifest[field], local[field], `${field}: the two plugins say the same`);
 }
-// The portal warns on fields the plugins reference does not list; the listing form takes these.
-// displayName it warns on too, yet reads for the listing's name.
-for (const field of ["documentationUrl", "supportUrl", "termsOfServiceUrl"]) {
+// The portal reads supportUrl and termsOfServiceUrl from the README; documentationUrl, which it
+// asks plugin.json for, points at the plugin's own README.
+assert.equal(manifest.documentationUrl, "https://github.com/codedroid-team/codedroid-mcp/blob/main/claude-plugin/README.md");
+for (const field of ["supportUrl", "termsOfServiceUrl"]) {
   assert.ok(!(field in manifest), `${field}: not a field the directory recognizes in plugin.json`);
 }
 assert.ok(fs.existsSync(new URL(manifest.icon, plugin)), "the icon the manifest names is in the folder");
