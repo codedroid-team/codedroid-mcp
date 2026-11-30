@@ -102,10 +102,12 @@ depend on each other fail with `not_found`.
 <!-- directory:omit -->
 | `clipboard` | Read it, or set it with `text` |
 <!-- /directory:omit -->
+<!-- directory:omit -->
 | `scroll_until` | Swipe (`direction` down by default, `max_swipes` up to 20) until `text` is on the screen; then `get_screen` |
 | `alert` | Tap a dialog's button: `action` accept (OK, Allow, Yes...) or dismiss (Cancel, Deny, No...), or its `text` |
 | `dismiss_keyboard` | Hide the keyboard when it covers what you need |
-| `open_url` | A deep link (`myapp://...`)<!-- directory:omit --> or a web page<!-- /directory:omit -->, in the app that handles it |
+| `open_url` | A web page or a deep link (`myapp://...`), in the app that handles it |
+<!-- /directory:omit -->
 <!-- directory:omit -->
 | `notifications` | What the notification shade holds (it opens and closes it) |
 <!-- /directory:omit -->

@@ -58,7 +58,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Tap",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Tap"
@@ -91,7 +91,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Long press",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Long press"
@@ -122,7 +122,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Swipe",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Swipe"
@@ -149,7 +149,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Type text",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Type text"
@@ -174,7 +174,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Press a key",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Press a key"
@@ -194,7 +194,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Open an app",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Open an app"
@@ -254,7 +254,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Clipboard",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Clipboard"
@@ -271,7 +271,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Open a link",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Open a link"
@@ -287,7 +287,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Hide the keyboard",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Hide the keyboard"
@@ -312,7 +312,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Answer a dialog",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Answer a dialog"
@@ -346,7 +346,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Scroll until visible",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Scroll until visible"
@@ -362,7 +362,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Read notifications",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Read notifications"
@@ -443,9 +443,9 @@
     "description": "CodeDroid's own device agent does goal on the device, across apps, and replies. Returns task_id at once; wait with get_task.",
     "annotations": {
       "idempotentHint": false,
-      "openWorldHint": false,
+      "openWorldHint": true,
       "title": "Hand CodeDroid a task",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Hand CodeDroid a task"
@@ -509,7 +509,7 @@
       "idempotentHint": false,
       "openWorldHint": false,
       "title": "Answer a task",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "readOnlyHint": false
     },
     "title": "Answer a task"

@@ -72,10 +72,6 @@ depend on each other fail with `not_found`.
 | `press_key` | `back`, `home`, `enter` or `recents` |
 | `open_app` | By `package` (and optionally `activity`); `list_apps` finds the package by name |
 | `wait_for` | Until `text` shows, `gone_text` goes, or `package` is in front, up to `timeout_ms` (30 s). Use it instead of sleeping |
-| `scroll_until` | Swipe (`direction` down by default, `max_swipes` up to 20) until `text` is on the screen; then `get_screen` |
-| `alert` | Tap a dialog's button: `action` accept (OK, Allow, Yes...) or dismiss (Cancel, Deny, No...), or its `text` |
-| `dismiss_keyboard` | Hide the keyboard when it covers what you need |
-| `open_url` | A deep link (`myapp://...`), in the app that handles it |
 | `device_info` | Model, Android version, Android user, screen, locked, CodeDroid ready and signed in, and `status` and `lease`: whether it is free |
 | `claim_device`, `release_device` | Hold the phone for your job alone (`purpose`, `idle_minutes` up to 30), and let it go when done. |
 | `codedroid_devices` | The phones: id, model, whether each is connected, and whether it is free (`status`) |

@@ -10,7 +10,7 @@
 
 export const DIRECTORY_SKILLS = ["codedroid-phone", "test-on-device"];
 
-/** The hosted server's tools at /mcp/test: what the directory skills may name. */
+/** The hosted server's tools at /mcp/test (the app's McpScope.TOOLS, and codedroid_devices): what the directory skills may name. */
 export const DIRECTORY_TOOLS = new Set([
   "codedroid_devices",
   "get_screen",
@@ -23,10 +23,6 @@ export const DIRECTORY_TOOLS = new Set([
   "open_app",
   "list_apps",
   "wait_for",
-  "open_url",
-  "dismiss_keyboard",
-  "alert",
-  "scroll_until",
   "device_info",
   "claim_device",
   "release_device",
