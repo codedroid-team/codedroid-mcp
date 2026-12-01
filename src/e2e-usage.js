@@ -2,9 +2,9 @@
  * `codedroid-mcp e2e usage start <step> [dir]` / `e2e usage stop [dir]`: what one run of an app-e2e step cost.
  *
  * start notes the step, the time and the Claude Code session (CLAUDE_CODE_SESSION_ID) in <dir>/.usage-run.json.
- * stop reads that session's transcript and its subagents' (<config>/projects/<project>/<session>.jsonl and all of
- * <session>/subagents/**/*.jsonl, workflow agents included) between the two times, and saves one record: wall time, tokens per model, an
- * estimated $ from the prices below, and tool calls. It is appended to <dir>/usage.jsonl and added to the
+ * stop reads that session's transcript and its subagents' (<config>/projects/<project>/<session>.jsonl and every
+ * .jsonl below <session>/subagents, workflow agents included) between the two times, and saves one record: wall
+ * time, tokens per model, an estimated $ from the prices below, and tool calls. It is appended to <dir>/usage.jsonl and added to the
  * usage.json of the report folder the step wrote in (see reportDir), which the report page shows.
  * Phone-side credits (run_task) are not counted: get_task does not return them.
  * Claude Code writes a response to the transcript only after its tool calls return, so the response that runs
