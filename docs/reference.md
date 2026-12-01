@@ -494,7 +494,8 @@ The app-e2e skills run these around each step (`explore`, `prd`, `cujs`, `testca
 `run`, `rerun`). `start` writes `<dir>/.usage-run.json` with the step, the time and the Claude Code
 session from `CLAUDE_CODE_SESSION_ID`; a second `start` replaces an unfinished run and says so.
 `stop` reads that session's transcript and its subagents' under `$CLAUDE_CONFIG_DIR` (default
-`~/.claude`) `projects/*/<session>.jsonl` and `<session>/subagents/*.jsonl` (plus any subagent the
+`~/.claude`) `projects/*/<session>.jsonl` and every `.jsonl` under `<session>/subagents/` (workflow
+agents included; plus any subagent the
 session names whose transcript sits under another session's folder), keeps the entries timed between
 start and stop, counts each API response once (by `requestId`, from its last entry), and saves one record.
 A response that made several model calls (`usage.iterations`) is counted call by call, so an

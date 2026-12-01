@@ -764,5 +764,56 @@ for (const started of ["yesterday", 2026]) {
   assert.deepEqual(steps("2026-11-30"), ["run", "run"]);
 }
 
+// Workflow agents' transcripts sit deeper, under <session>/subagents/workflows/<id>/: they count too.
+{
+  const cfg = path.join(tmp, "claude-wf");
+  const wf = path.join(cfg, "projects", "p", SID, "subagents", "workflows", "wf_1");
+  fs.mkdirSync(wf, { recursive: true });
+  fs.writeFileSync(path.join(cfg, "projects", "p", `${SID}.jsonl`), jsonl([asst(1, "w0", "claude-opus-5-5", U(1, 10))]));
+  fs.writeFileSync(path.join(wf, "agent-w1.jsonl"), jsonl([asst(2, "w1", "claude-opus-5-5", U(1, 300))]));
+  fs.writeFileSync(path.join(wf, "notes.txt"), "not a transcript");
+  const dir = fresh();
+  usageStart({ dir, step: "run", now: T0, session: SID });
+  usageStop({ dir, now: T0 + 60_000, claudeDir: cfg });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "usage.jsonl"), "utf8").trim()).tokens.output, 310);
+}
+// A <synthetic> error entry logged after a response's real entries, under its requestId, does not erase it.
+{
+  const s = summarize([asst(1, "y1", "claude-opus-5-5", U(5, 500, 75000)), asst(2, "y1", "<synthetic>", U(0, 0))], { from: T0, to: T0 + 60_000 });
+  assert.equal(s.tokens.output, 500);
+  assert.equal(s.requests, 1);
+}
+// A report folder stop cannot fully read (a locked subfolder, a file renamed away while it looks) is no crash:
+// the run is still saved to it.
+{
+  const dir = fresh();
+  const day = localDay(T0);
+  const locked = path.join(dir, "reports", day, "locked");
+  const noSearch = path.join(dir, "reports", day, "listable");
+  fs.mkdirSync(locked, { recursive: true });
+  fs.mkdirSync(noSearch);
+  fs.writeFileSync(path.join(noSearch, "a.png"), "x");
+  fs.chmodSync(locked, 0);
+  fs.chmodSync(noSearch, 0o444); // listable, but its files cannot be looked at
+  usageStart({ dir, step: "run", now: T0, session: null });
+  const r = usageStop({ dir, now: T0 + 1_000, claudeDir });
+  fs.chmodSync(locked, 0o755);
+  fs.chmodSync(noSearch, 0o755);
+  assert.equal(r.code, 0, r.lines.join("\n"));
+  assert.ok(fs.existsSync(path.join(dir, "reports", day, "usage.json")));
+  // Another process saving files there by temp file and rename, and making and removing a report folder, while stops run.
+  const { spawn } = await import("node:child_process");
+  const page = path.join(dir, "reports", day, "REPORT.html");
+  const writer = spawn(process.execPath, ["-e", `const fs=require("fs");const gone=${JSON.stringify(path.join(dir, "reports", `${day}-gone`))};for(;;){fs.writeFileSync(${JSON.stringify(page + ".tmp-1")},"x");fs.renameSync(${JSON.stringify(page + ".tmp-1")},${JSON.stringify(page)});fs.mkdirSync(gone);fs.rmdirSync(gone);}`]);
+  await new Promise((res) => setTimeout(res, 200));
+  try {
+    for (let i = 0; i < 300; i++) {
+      usageStart({ dir, step: "run", now: T0, session: null });
+      const s = usageStop({ dir, now: T0 + 1_000, claudeDir });
+      assert.equal(s.code, 0, s.lines.join("\n"));
+    }
+  } finally { writer.kill(); }
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log("e2e-usage: all passed");

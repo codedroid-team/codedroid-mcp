@@ -2,8 +2,8 @@
  * `codedroid-mcp e2e usage start <step> [dir]` / `e2e usage stop [dir]`: what one run of an app-e2e step cost.
  *
  * start notes the step, the time and the Claude Code session (CLAUDE_CODE_SESSION_ID) in <dir>/.usage-run.json.
- * stop reads that session's transcript and its subagents' (<config>/projects/<project>/<session>.jsonl and
- * <session>/subagents/*.jsonl) between the two times, and saves one record: wall time, tokens per model, an
+ * stop reads that session's transcript and its subagents' (<config>/projects/<project>/<session>.jsonl and all of
+ * <session>/subagents/**/*.jsonl, workflow agents included) between the two times, and saves one record: wall time, tokens per model, an
  * estimated $ from the prices below, and tool calls. It is appended to <dir>/usage.jsonl and added to the
  * usage.json of the report folder the step wrote in (see reportDir), which the report page shows.
  * Phone-side credits (run_task) are not counted: get_task does not return them.
@@ -64,6 +64,7 @@ export function summarize(entries, { from, to }) {
     for (const c of Array.isArray(e.message.content) ? e.message.content : []) {
       if (c?.type === "tool_use" && typeof c.name === "string") tools.set(c.id ?? `${e.requestId}:${tools.size}`, c.name);
     }
+    if (e.message.model === "<synthetic>") continue; // a client-side error entry, sometimes under a real response's requestId
     const key = e.requestId ?? e.message.id;
     if (key) last.set(key, e);
     else responses.push(e);
@@ -71,7 +72,7 @@ export function summarize(entries, { from, to }) {
   for (const e of [...responses, ...last.values()]) {
     const model = String(e.message.model ?? "unknown").replace(/\[.*\]$/, "");
     const u = e.message.usage;
-    if (model === "<synthetic>" || !u) continue;
+    if (!u) continue;
     // A response that made several model calls lists them in usage.iterations: the top level sums only the
     // response model's calls, its cache-write split only the first, and an advisor call is not in it at all.
     const calls = Array.isArray(u.iterations) && u.iterations.length ? u.iterations : [u];
@@ -124,8 +125,9 @@ function transcripts(claudeDir, session) {
     const main = path.join(projects, d, `${session}.jsonl`);
     if (!fs.existsSync(main)) continue;
     const sub = path.join(projects, d, session, "subagents");
+    // subagents/*.jsonl, and a workflow's agents under subagents/workflows/<id>/
     let subs = [];
-    try { subs = fs.readdirSync(sub).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(sub, f)); } catch { /* no subagents */ }
+    try { subs = fs.readdirSync(sub, { recursive: true }).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(sub, f)); } catch { /* no subagents */ }
     // A subagent the session ran can have its transcript under another session's folder: find the ones its
     // tool results name (toolUseResult.agentId) that are not among its own.
     const own = new Set(subs.map((f) => path.basename(f)));
@@ -273,10 +275,14 @@ function unreported(root, rec) {
 /** When a file in a report folder (or below it) last changed, leaving out what `e2e report` and stop write there. */
 function changed(dir) {
   let t = 0;
-  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+  let list = [];
+  try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return t; } // unreadable: nothing to go by
+  for (const d of list) {
     const full = path.join(dir, d.name);
     if (d.isDirectory()) t = Math.max(t, changed(full));
-    else if (d.isFile() && !d.name.endsWith(".html") && d.name !== "usage.json") t = Math.max(t, fs.lstatSync(full).mtimeMs);
+    else if (d.isFile() && !d.name.endsWith(".html") && d.name !== "usage.json") {
+      try { t = Math.max(t, fs.lstatSync(full).mtimeMs); } catch { /* renamed away meanwhile, or not readable */ }
+    }
   }
   return t;
 }
@@ -297,7 +303,7 @@ function reportDir(root, from, now) {
     const d = REPORT_DIR.exec(name)?.[1];
     if (!d || d < lo || d > hi) continue;
     const full = path.join(root, "reports", name);
-    if (!fs.lstatSync(full).isDirectory()) continue;
+    if (!fs.lstatSync(full, { throwIfNoEntry: false })?.isDirectory()) continue;
     const t = changed(full);
     if (t >= newest) { best = name; newest = t; }
   }
