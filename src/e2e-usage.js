@@ -4,8 +4,8 @@
  * start notes the step, the time and the Claude Code session (CLAUDE_CODE_SESSION_ID) in <dir>/.usage-run.json.
  * stop reads that session's transcript and its subagents' (<config>/projects/<project>/<session>.jsonl and
  * <session>/subagents/*.jsonl) between the two times, and saves one record: wall time, tokens per model, an
- * estimated $ from the prices below, and tool calls. It is appended to <dir>/usage.jsonl and, when the day's
- * report folder <dir>/reports/<YYYY-MM-DD>/ exists, added to its usage.json, which the report page shows.
+ * estimated $ from the prices below, and tool calls. It is appended to <dir>/usage.jsonl and added to the
+ * usage.json of the report folder the step wrote in (see reportDir), which the report page shows.
  * Phone-side credits (run_task) are not counted: get_task does not return them.
  * Claude Code writes a response to the transcript only after its tool calls return, so the response that runs
  * `stop` is not there yet: stop marks its record `pending`, and finishUsage (run by `e2e report`) counts the
@@ -67,17 +67,27 @@ export function summarize(entries, { from, to }) {
     const model = String(e.message.model ?? "unknown").replace(/\[.*\]$/, "");
     const u = e.message.usage;
     if (model === "<synthetic>" || !u) continue;
-    const m = (models[model] ??= { requests: 0, input: 0, output: 0, cache_read: 0, cache_write_5m: 0, cache_write_1h: 0, usd: 0 });
-    const split = u.cache_creation;
-    const w1 = Number(split?.ephemeral_1h_input_tokens) || 0;
-    const w5 = split ? Number(split.ephemeral_5m_input_tokens) || 0 : Number(u.cache_creation_input_tokens) || 0;
-    const add = { input: Number(u.input_tokens) || 0, output: Number(u.output_tokens) || 0, cache_read: Number(u.cache_read_input_tokens) || 0, cache_write_5m: w5, cache_write_1h: w1 };
-    m.requests++;
-    for (const k of Object.keys(add)) m[k] += add[k];
-    const p = PRICES[model];
-    if (!p) { unpriced.add(model); m.usd = null; continue; }
-    const fast = u.speed === "fast" ? 2 : 1;
-    m.usd += (fast * (add.input * p.input + add.output * p.output + add.cache_read * p.cache_read + w5 * 1.25 * p.input + w1 * 2 * p.input)) / 1e6;
+    // A response that made several model calls lists them in usage.iterations: the top level sums only the
+    // response model's calls, its cache-write split only the first, and an advisor call is not in it at all.
+    const calls = Array.isArray(u.iterations) && u.iterations.length ? u.iterations : [u];
+    const touched = new Set();
+    for (const c of calls) {
+      const advisor = c !== u && c?.type !== "message";
+      const cm = advisor && typeof c.model === "string" ? c.model.replace(/\[.*\]$/, "") : model;
+      const m = (models[cm] ??= { requests: 0, input: 0, output: 0, cache_read: 0, cache_write_5m: 0, cache_write_1h: 0, usd: 0 });
+      if (!touched.has(cm) || advisor) m.requests++;
+      touched.add(cm);
+      const split = c?.cache_creation;
+      const total = Number(c?.cache_creation_input_tokens) || 0;
+      const w1 = Number(split?.ephemeral_1h_input_tokens) || 0;
+      const w5 = Math.max(Number(split?.ephemeral_5m_input_tokens) || 0, total - w1); // a split short of the total: the rest is 5-minute
+      const add = { input: Number(c?.input_tokens) || 0, output: Number(c?.output_tokens) || 0, cache_read: Number(c?.cache_read_input_tokens) || 0, cache_write_5m: w5, cache_write_1h: w1 };
+      for (const k of Object.keys(add)) m[k] += add[k];
+      const p = PRICES[cm];
+      if (!p) { unpriced.add(cm); m.usd = null; continue; }
+      const fast = !advisor && u.speed === "fast" ? 2 : 1;
+      m.usd += (fast * (add.input * p.input + add.output * p.output + add.cache_read * p.cache_read + w5 * 1.25 * p.input + w1 * 2 * p.input)) / 1e6;
+    }
   }
   const all = Object.values(models);
   const sum = (k) => all.reduce((a, m) => a + m[k], 0);
@@ -239,8 +249,9 @@ function unreported(root, rec) {
 const REPORT_DIR = /^(\d{4}-\d{2}-\d{2})(-.+)?$/;
 
 /**
- * The report folder a step's record belongs in: the newest reports/<date>/ or reports/<date>-<what>/ (a rerun's)
- * dated between the step's start and stop days, so a step that crosses midnight still finds its report. Null if none.
+ * The report folder a step's record belongs in: of the reports/<date>/ and reports/<date>-<what>/ (a rerun's) dated
+ * between the step's start and stop days, the one whose files changed last, so a step that crosses midnight still
+ * finds its report and a second full run that reuses reports/<date>/ wins over an earlier rerun's. Null if none.
  */
 function reportDir(root, from, now) {
   const lo = localDay(from), hi = localDay(now);
@@ -252,7 +263,7 @@ function reportDir(root, from, now) {
     if (!d || d < lo || d > hi) continue;
     const st = fs.lstatSync(path.join(root, "reports", name));
     if (!st.isDirectory()) continue;
-    const t = st.birthtimeMs || st.ctimeMs;
+    const t = st.mtimeMs; // a folder's mtime moves when a file is added, removed or replaced in it
     if (t >= newest) { best = name; newest = t; }
   }
   return best;
@@ -262,18 +273,26 @@ export function usageStop({ dir, now = Date.now(), claudeDir = defaultClaudeDir(
   const root = folder(dir);
   if (!root) return { code: 2, lines: [`No such folder: ${dir}`] };
   const runFile = path.join(root, RUN);
-  let run;
+  // Claim the open run by renaming it, so of two stops at once only one saves it; put it back on a failure.
+  const claimed = `${runFile}.stop-${process.pid}`;
+  let run, from;
   try {
     run = JSON.parse(fs.readFileSync(runFile, "utf8"));
-    if (typeof run?.started !== "string") throw new Error("not a run");
+    from = Date.parse(run?.started);
+    if (typeof run.started !== "string" || !Number.isFinite(from)) throw new Error("not a run");
+    fs.renameSync(runFile, claimed);
   } catch { return { code: 2, lines: [`No run is being recorded in ${dir}: run \`codedroid-mcp e2e usage start <step>\` first.`] }; }
-  const from = Date.parse(run.started);
+  const fail = (line) => {
+    try { fs.linkSync(claimed, runFile); } catch { /* a new start took its place: keep that one */ }
+    fs.rmSync(claimed, { force: true });
+    return { code: 2, lines: [line] };
+  };
   const session = typeof run.session === "string" && SESSION.test(run.session) ? run.session : null;
   const rec = { step: String(run.step), started: run.started, ended: new Date(now).toISOString(), wall_s: Math.max(0, Math.round((now - from) / 1000)), session, client: session ? "claude-code" : null };
   const files = session ? transcripts(claudeDir, session) : [];
   if (files.length) {
     let entries;
-    try { entries = readEntries(files); } catch (e) { return { code: 2, lines: [`Cannot read the transcript: ${e.code ?? e.message}`] }; }
+    try { entries = readEntries(files); } catch (e) { return fail(`Cannot read the transcript: ${e.code ?? e.message}`); }
     fill(rec, entries);
     rec.pending = true;
   } else {
@@ -281,8 +300,8 @@ export function usageStop({ dir, now = Date.now(), claudeDir = defaultClaudeDir(
   }
 
   const saved = [path.join(dir, LOG)];
-  try { safeWrite(root, path.join(root, LOG), JSON.stringify(rec) + "\n", { append: true }); } catch (e) { return { code: 2, lines: [`Cannot write ${LOG}: ${e.code ?? e.message}`] }; }
-  fs.rmSync(runFile, { force: true });
+  try { safeWrite(root, path.join(root, LOG), JSON.stringify(rec) + "\n", { append: true }); } catch (e) { return fail(`Cannot write ${LOG}: ${e.code ?? e.message}`); }
+  fs.rmSync(claimed, { force: true });
   const day = reportDir(root, from, now);
   if (day) {
     const full = path.join(root, "reports", day, "usage.json");

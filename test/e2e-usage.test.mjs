@@ -297,6 +297,7 @@ if (process.getuid?.() !== 0) {
   assert.match(r.lines[0], /Cannot write usage\.jsonl/);
   assert.equal(fs.readFileSync(outside, "utf8"), "");
   assert.ok(fs.existsSync(path.join(dir, ".usage-run.json")));
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.startsWith(".usage-run.json.")), [], "no claimed copy left");
   // .usage-run.json as a link: start refuses too.
   const d2 = fresh();
   fs.symlinkSync(outside, path.join(d2, ".usage-run.json"));
@@ -626,6 +627,79 @@ for (const body of ["null", "3", "[]"]) {
   const r = usageStop({ dir, now: T0 + 1_000, claudeDir });
   assert.equal(r.code, 0, r.lines.join("\n"));
   assert.doesNotMatch(r.lines[0], /reports/);
+}
+
+// A response that made several model calls (usage.iterations, real shape): the top level sums the main model's
+// calls but its cache-write split holds only the first, and an advisor call on another model is not in it at all.
+{
+  const it = (type, input, output, read, w5, w1, model) => ({ ...U(input, output, read, w5, w1), type, ...(model ? { model } : {}) });
+  const usage = {
+    input_tokens: 4, output_tokens: 1001, cache_read_input_tokens: 491695, cache_creation_input_tokens: 8240,
+    cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 6917 },
+    iterations: [it("message", 2, 540, 242389, 0, 6917), it("advisor_message", 248224, 3371, 0, 0, 0, "claude-fable-5-2"), it("message", 2, 461, 249306, 1323, 0)],
+  };
+  const s = summarize([asst(1, "i1", "claude-opus-5-5", usage)], { from: T0, to: T0 + 60_000 });
+  const { usd: ou, ...opus } = s.models["claude-opus-5-5"];
+  assert.deepEqual(opus, { requests: 1, input: 4, output: 1001, cache_read: 491695, cache_write_5m: 1323, cache_write_1h: 6917 });
+  const { usd: fu, ...fable } = s.models["claude-fable-5-2"];
+  assert.deepEqual(fable, { requests: 1, input: 248224, output: 3371, cache_read: 0, cache_write_5m: 0, cache_write_1h: 0 });
+  const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  close(ou, (4 * 4 + 1001 * 20 + 491695 * 0.2 + 1323 * 1.25 * 4 + 6917 * 2 * 4) / 1e6);
+  close(fu, (248224 * 8 + 3371 * 40) / 1e6);
+  assert.equal(s.requests, 2);
+  assert.deepEqual(s.tokens, { input: 248228, output: 4372, cache_read: 491695, cache_write: 8240 });
+  // An advisor call without a model is counted on the response's model; a fast response bills its own calls at 2x.
+  const fast = summarize([asst(1, "i2", "claude-opus-5-5", { ...U(1, 1), speed: "fast", iterations: [it("message", 1, 1, 0, 0, 0), it("advisor_message", 10, 0, 0, 0, 0)] })], { from: T0, to: T0 + 60_000 });
+  assert.equal(fast.models["claude-opus-5-5"].input, 11);
+  assert.equal(fast.models["claude-opus-5-5"].requests, 2, "the advisor call is a request of its own");
+  close(fast.models["claude-opus-5-5"].usd, (2 * (1 * 4 + 1 * 20) + 10 * 4) / 1e6);
+}
+// Without iterations, a cache-write split smaller than the total puts the rest in the 5-minute bucket; a split
+// larger than the total is kept as it is.
+{
+  const short = { ...U(0, 0), cache_creation_input_tokens: 100, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 60 } };
+  const long = { ...U(0, 0), cache_creation_input_tokens: 10, cache_creation: { ephemeral_5m_input_tokens: 20, ephemeral_1h_input_tokens: 0 } };
+  const m = summarize([asst(1, "s1", "claude-opus-5-5", short), asst(2, "s2", "claude-opus-5-5", long)], { from: T0, to: T0 + 60_000 }).models["claude-opus-5-5"];
+  assert.equal(m.cache_write_1h, 60);
+  assert.equal(m.cache_write_5m, 40 + 20);
+}
+// A second full run the same day reuses reports/<date>/ after a rerun made <date>-smoke: its cost goes to the
+// folder it wrote in, not the folder made most recently.
+{
+  const local = (h) => new Date(2026, 10, 30, h).getTime();
+  const dir = fresh();
+  const mk = (f) => fs.mkdirSync(path.join(dir, "reports", f), { recursive: true });
+  const steps = (f) => JSON.parse(fs.readFileSync(path.join(dir, "reports", f, "usage.json"), "utf8")).runs.map((r) => r.step);
+  usageStart({ dir, step: "run", now: local(9), session: null }); mk("2026-11-30"); usageStop({ dir, now: local(10), claudeDir });
+  usageStart({ dir, step: "rerun", now: local(11), session: null }); mk("2026-11-30-smoke"); usageStop({ dir, now: local(12), claudeDir });
+  usageStart({ dir, step: "run", now: local(14), session: null });
+  fs.writeFileSync(path.join(dir, "reports", "2026-11-30", "REPORT.md"), "# the second run\n");
+  usageStop({ dir, now: local(15), claudeDir });
+  assert.deepEqual(steps("2026-11-30"), ["run", "run"]);
+  assert.deepEqual(steps("2026-11-30-smoke"), ["rerun"]);
+}
+// An open run whose start is not a time is no open run: exit 2, nothing saved.
+for (const started of ["yesterday", 2026]) {
+  const dir = fresh();
+  fs.writeFileSync(path.join(dir, ".usage-run.json"), JSON.stringify({ step: "run", started }));
+  const r = usageStop({ dir, now: T0, claudeDir });
+  assert.equal(r.code, 2, String(started));
+  assert.ok(!fs.existsSync(path.join(dir, "usage.jsonl")));
+}
+// Stops of one open run at the same time (a retry over a slow stop) save it once.
+{
+  const { spawn } = await import("node:child_process");
+  const dir = fresh();
+  const env = { ...process.env, HOME: tmp, CLAUDE_CONFIG_DIR: claudeDir, CLAUDE_CODE_SESSION_ID: "" };
+  const run = (...a) => new Promise((res) => spawn(process.execPath, [bin, "e2e", "usage", ...a], { env }).on("close", res));
+  for (let i = 0; i < 8; i++) {
+    fs.rmSync(path.join(dir, "usage.jsonl"), { force: true });
+    await run("start", "run", dir);
+    const codes = await Promise.all([run("stop", dir), run("stop", dir), run("stop", dir)]);
+    assert.equal(fs.readFileSync(path.join(dir, "usage.jsonl"), "utf8").trim().split("\n").length, 1, `trial ${i}`);
+    assert.deepEqual(codes.sort(), [0, 2, 2]);
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.startsWith(".usage-run")), []);
+  }
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

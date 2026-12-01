@@ -85,7 +85,7 @@ stopped at a gate, or given up) run `npx -y @codedroid/mcp e2e usage stop e2e`, 
 last `e2e report`, in its own call: that report adds the response that ran stop (which the
 transcript only has once stop returns) and puts the cost on the report page. It saves the step's wall time, CodeDroid tool calls,
 Claude tokens per model and an estimate in dollars: one line in `e2e/usage.jsonl`, and the run in
-the `usage.json` of the report folder made while the step ran (`reports/<date>/`, or a rerun's
+the `usage.json` of the report folder the step wrote in (`reports/<date>/`, or a rerun's
 `reports/<date>-<what>/`); the first run there also brings in the earlier steps, so the report shows
 the whole chain. Commit both with the
 documents; `e2e/.usage-run.json` is the open run, and stop removes it. Tokens come from the Claude

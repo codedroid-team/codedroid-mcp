@@ -495,7 +495,9 @@ The app-e2e skills run these around each step (`explore`, `prd`, `cujs`, `testca
 session from `CLAUDE_CODE_SESSION_ID`; a second `start` replaces an unfinished run and says so.
 `stop` reads that session's transcript and its subagents' under `$CLAUDE_CONFIG_DIR` (default
 `~/.claude`) `projects/*/<session>.jsonl` and `<session>/subagents/*.jsonl`, keeps the entries
-timed between start and stop, counts each API response once (by `requestId`), and saves one record:
+timed between start and stop, counts each API response once (by `requestId`), and saves one record.
+A response that made several model calls (`usage.iterations`) is counted call by call, so an
+advisor call is billed at its own model's prices. The record has
 `step`, `started`, `ended`, `wall_s`, `session`, `tokens` (`input`, `output`, `cache_read`,
 `cache_write`), `models` (per model, with the 5-minute and 1-hour cache writes split and `usd`),
 `usd_estimate`, `tool_calls` (`total`, `codedroid`, `by_tool`; a call the client refused with "No
@@ -513,13 +515,15 @@ stop.`, and then builds the pages. A record whose transcript is gone (another co
 pending; a file it cannot parse is left alone. It refuses to write through a link (exit 2).
 
 The record is appended to `<dir>/usage.jsonl`, and added to `runs` in
-`usage.json` of the newest report folder, `<dir>/reports/<YYYY-MM-DD>/` or a rerun's
-`<YYYY-MM-DD>-<what>/`, dated from the step's start day to its stop day (local dates), when there is
-one. The stop that creates a folder's `usage.json` starts it with the records of `usage.jsonl` that
+`usage.json` of a report folder, `<dir>/reports/<YYYY-MM-DD>/` or a rerun's `<YYYY-MM-DD>-<what>/`,
+dated from the step's start day to its stop day (local dates), when there is one: of those, the one
+whose files changed last (folder modification time), so a second full run that rewrites
+`reports/<date>/` gets its cost there. The stop that creates a folder's `usage.json` starts it with the records of `usage.jsonl` that
 no report's `usage.json` holds yet (the steps that ran before the report folder existed). The report page
 shows that file as a "Cost of this run" table with a total, and `e2e report --check` calls the page
 stale when it changes. Exit codes: 0 when saved, 2 for a usage error, a folder that does not exist,
-`stop` with no open run, a file it cannot write, or a `usage.json` it cannot read (the run is still
+`stop` with no open run (or one whose `started` is not a time, or that another `stop` is saving), a
+file it cannot write, or a `usage.json` it cannot read (the run is still
 in `usage.jsonl` then).
 
 ### Standalone Claude Code server
