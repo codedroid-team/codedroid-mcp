@@ -120,7 +120,7 @@ const spawnShell = (serial, command) => {
 
 const pairings = [
   { server: "https://s", host_id: "h1", token: "t1", device: { id: "dev-pixel", model: "Pixel 9" } },
-  { server: "https://s", host_id: "h2", token: "t2", device: { id: "dev-s24", model: "Samsung SM-S921U" } },
+  { server: "https://s", host_id: "h2", token: "t2", device: { id: "dev-s24", model: "Samsung SM-S921U" }, serial: "R5CT1" },
 ];
 /** What the Samsung's CodeDroid says of its lease (device_info), for the page's input over adb. */
 let samsungInfo = { status: "available", lease: null, task_running: null };
@@ -171,6 +171,9 @@ try {
   // Naming the phone: an adb serial outright; a pairing, by its model on adb; two paired and none named.
   assert.deepEqual(await hub.targetFor("emulator-5554"), { kind: "adb", key: "emulator-5554", serial: "emulator-5554", pairing: null, label: "sdk_gphone64_arm64" });
   assert.equal((await hub.targetFor("samsung")).serial, "R5CT1", "a pairing found by the model adb lists");
+  const bySerial = await hub.targetFor("R5CT1");
+  assert.equal(bySerial.pairing?.device.id, "dev-s24", "a paired phone named by its serial keeps its pairing, so its lease is asked");
+  assert.equal(bySerial.label, "Samsung SM-S921U (dev-s24)");
   await assert.rejects(hub.targetFor(), /2 phones are paired; say which with device/);
   await assert.rejects(hub.targetFor("pixel"), /Pixel 9 \(dev-pixel\) is not on this computer's adb \(on adb: emulator-5554 \(sdk_gphone64_arm64\), R5CT1 \(SM_S921U\)\)/);
   await assert.rejects(hub.targetFor("nope"), /No paired phone is "nope"\..* On adb: emulator-5554 \(sdk_gphone64_arm64\), R5CT1 \(SM_S921U\)\./);
@@ -556,6 +559,25 @@ async function relayCasts() {
     await relayTool.handler({ action: "stop", device: "pixel" });
     await phone.closed;
     assert.ok(phone.calls.some((c) => c.name === "cast_stop"));
+
+    // Stopped while its link opens: the link still closes, and the start says why.
+    phone = fakeCodeDroid();
+    let letOpen;
+    const gate = new Promise((resolve) => (letOpen = resolve));
+    const openNow = phone.open;
+    phone.open = async () => {
+      await gate;
+      return openNow();
+    };
+    const starting = relayTool.handler({ device: "pixel" });
+    await waitFor(() => relayHub.status().length === 1, "the cast starting");
+    assert.equal((await relayTool.handler({ action: "stop", device: "pixel" })).content[0].text, "Stopped the screencast.");
+    letOpen();
+    const stoppedEarly = await starting;
+    assert.equal(stoppedEarly.isError, true);
+    assert.match(stoppedEarly.content[0].text, /stopped while it started/);
+    await phone.closed;
+    assert.ok(!phone.calls.some((c) => c.name === "cast_start"), "no cast started on the phone");
   } finally {
     await relayHub.close();
   }

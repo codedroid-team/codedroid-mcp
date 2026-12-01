@@ -431,9 +431,13 @@ export class ScreencastHub {
     const attached = await this._attached();
     const list = attached.length ? attached.map((d) => `${d.serial}${d.model ? ` (${d.model})` : ""}`).join(", ") : "none";
     const onAdb = (serial, pairing, label) => ({ kind: "adb", key: serial, serial, pairing, label });
-    const own = attached.find((d) => d.serial === wanted);
-    if (own) return onAdb(own.serial, null, own.model ?? own.serial);
     const pairings = this._phones.sync().map((e) => e.pairing);
+    const own = attached.find((d) => d.serial === wanted);
+    if (own) {
+      // A paired phone named by its serial keeps its pairing, so the page's input still asks its lease.
+      const paired = pairings.find((p) => p.serial === own.serial);
+      return onAdb(own.serial, paired ?? null, paired ? describeHost(paired) : (own.model ?? own.serial));
+    }
     let pairing;
     if (wanted) {
       try {

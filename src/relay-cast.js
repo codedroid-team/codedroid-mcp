@@ -95,8 +95,13 @@ export class RelaySource extends CastSource {
       client.fallbackNotificationHandler = async (notification) => this._received(notification);
       client.onclose = () => this._close(`The link to ${this._label} closed.`);
       await client.connect(transport, { timeout: START_TIMEOUT_MS });
+      if (this._closed) {
+        // Stopped while connecting: _close found no client to close.
+        client.onclose = undefined;
+        await client.close().catch(() => {});
+        throw new Error("The screencast was stopped while it started.");
+      }
       this._client = client;
-      if (this._closed) throw new Error("The screencast was stopped while it started.");
       const answer = await this._call("cast_start", {
         mode: "auto",
         max_size: this.settings.maxSize,
