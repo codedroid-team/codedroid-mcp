@@ -34,7 +34,7 @@ read progress, or `cancel_task` to stop the task.
 | `batch` | Run up to 20 screen tool calls in one round trip with the phone held; stops at the first failure. |
 | `record_start`, `record_stop` | Record the session's phone actions as a Maestro flow and write the YAML. See [Flows](#flows-record-and-replay). |
 | `run_flow` | Replay a Maestro flow (a file or inline YAML) on the phone with no model in the loop. |
-| `screencast` | Stream the phone's screen live (hardware H.264, up to 30 fps) to a page on this computer, for a person to watch; the phone must be on this computer's adb. `action` start, stop or status. See [Screencast](#screencast-live-video-over-adb). Offered with the `adb` tool. |
+| `screencast` | Stream the phone's screen live to a page on this computer, where a person watches and drives the phone (tap, drag, scroll, type, Back, Home, Recents): hardware H.264 up to 30 fps over adb, else through CodeDroid (video up to 15 fps, or screenshots at about 3 fps). `action` start, stop or status. See [Screencast](#screencast-live-video-and-control). |
 | `codedroid_setup_phone` | Set up every phone on this computer's adb at once, or the one `serial` names: install CodeDroid (only with `install` set, after the user agrees), turn on its accessibility service, and sign it in or pair with no code to type. It says each phone's outcome. A long setup answers "still working": call it again. Offered with the `adb` tool. |
 
 `get_screen` takes three options the local bridge applies on your computer: `interactive_only`
@@ -43,7 +43,7 @@ nesting) and `diff` (only what changed since the session's last read, one line w
 so a tap by node after a filtered read still lands. `batch`, the recording tools and `run_flow`
 are the local bridge's; the remote server has the phone tools alone.
 
-The `screencast` tool is the local bridge's too, with the `adb` tool.
+The `screencast` tool is the local bridge's too: its page is served on this computer.
 
 The local bridge marks the tools of the look-act-check loop (`get_screen`, `tap`, `type_text`,
 `swipe`, `press_key`, `open_app`, `wait_for`, `batch`, `codedroid_status`, `codedroid_devices`) with
@@ -89,7 +89,7 @@ on an emulator too (`maestro test <file>`).
 
 The phone is held for the whole run or batch: another client's call waits, it does not interleave.
 
-## Screencast: live video over adb
+## Screencast: live video and control
 
 ```bash
 npx -y @codedroid/mcp screencast
@@ -97,27 +97,47 @@ npx -y @codedroid/mcp screencast "Pixel 9" --max-fps=60 --open
 ```
 
 Or the `screencast` tool, from any client: the agent starts it and tells you the URL. The page
-plays the phone's screen as video, within a frame or two of the phone, in Chrome, Edge, Safari or
-Firefox on this computer. It is a view for people; the agent keeps reading the screen with
-`get_screen`.
+plays the phone's screen in Chrome, Edge, Safari or Firefox on this computer, and drives it:
+click to tap, hold to long-press, drag to swipe, the wheel to scroll, type into the focused
+field (Enter and Backspace too, and pasting), and Back, Home and Recents above the picture. Untick
+Control to only watch. The agent keeps reading the screen with `get_screen`.
 
-The phone must be on this computer's adb (USB debugging, Wireless debugging, or an emulator), as
-the `adb` tool needs. The daemon pushes [scrcpy](https://github.com/Genymobile/scrcpy)'s server
+How the picture gets here depends on the phone:
+
+| | On this computer's adb | Through CodeDroid (any other paired phone) |
+| --- | --- | --- |
+| Picture | hardware H.264, up to 30 fps (`max_fps`, default 30) | video up to 15 fps when the phone may capture its screen without asking; else screenshots, about 3 fps (1 on Android 11) |
+| Input | live touches, scrolls, keys and text through scrcpy's control socket | each gesture once the mouse lifts, scrolls as short swipes, keys and text, through CodeDroid's accessibility service |
+| Needs | USB debugging, Wireless debugging, or an emulator | a CodeDroid with screencasts |
+
+**Over adb**, the daemon pushes [scrcpy](https://github.com/Genymobile/scrcpy)'s server
 (Apache-2.0, version pinned, downloaded once from its GitHub release into `~/.codedroid` and
 checked against its hash; `CODEDROID_SCRCPY_SERVER` names a file to use instead) and runs it on
 the phone, where it captures the display into the phone's hardware H.264 encoder. The daemon
 relays the stream to the page's WebSocket without decoding it, so the agent's calls never wait for
-it and the phone spends no screenshots on it. One stream per phone serves every viewer; `device`
-names the phone as other tools do, or by its adb serial, so an emulator with no CodeDroid on it
-works too. `max_fps` (1-60, default 30) and `max_size` (longest edge in pixels, 480-2160, default
-1280) shape a new stream; the bit rate is 4 Mbps.
+it and the phone spends no screenshots on it. `device` names the phone as other tools do, or by its
+adb serial, so an emulator with no CodeDroid on it works too. `max_size` (longest edge in pixels,
+480-2160, default 1280) shapes a new stream; the bit rate is 4 Mbps. Input never passes CodeDroid
+here, so the daemon asks the phone's CodeDroid (`device_info`) before each gesture, key or text:
+another computer's hold, or a task running, refuses it on the page.
 
-A stream nobody watches for two minutes stops by itself, as does one stopped with `action: "stop"`
-or Ctrl+C in the command that started it; a stream another client started keeps running when the
-command ends. Secure windows (banking apps, some password fields) show black, as in
-`take_screenshot`. The page lives at `http://127.0.0.1:<port>/cast/<token>/` on the daemon: the
-token is random and the daemon answers loopback only, so nothing else on the computer or the
-network can watch.
+**Through CodeDroid**, the cast opens a link of its own to the phone (a second channel on the
+relay), so its frames never queue with the agent's calls, and closing it ends the cast on the
+phone. The phone sends H.264 from Android's screen capture when it may capture without asking;
+`npx -y @codedroid/mcp setup` with the phone on USB allows that once (`appops set
+com.codedroid.agent PROJECT_MEDIA allow`), and then it survives the lock screen too. Otherwise it
+sends screenshots, and the page's Video button asks on the phone: someone taps Start there. The
+daemon acknowledges every frame, and the phone keeps only a small window in flight, so a slow link
+drops frames instead of queueing them. While a cast runs the phone shows a notification with Stop.
+The page's input is the computer acting: it runs under this computer's agents' holds, and another
+computer's hold refuses it, as any acting call. The default bit rate is 2 Mbps.
+
+One stream per phone serves every viewer. A stream nobody watches for two minutes stops by itself,
+as does one stopped with `action: "stop"` or Ctrl+C in the command that started it; a stream
+another client started keeps running when the command ends. Secure windows (banking apps, some
+password fields) show black, as in `take_screenshot`. The page lives at
+`http://127.0.0.1:<port>/cast/<token>/` on the daemon: the token is random and the daemon answers
+loopback only, so nothing else on the computer or the network can watch or drive.
 
 ## Live view: the viewer
 
@@ -658,7 +678,7 @@ npx -y @codedroid/mcp stop
 `doctor` checks Node, adb, this computer's pairing and token, the daemon, each phone's link and
 which coding clients have CodeDroid, one line each with what to fix, and exits 1 when something
 needs fixing. `flow run` replays a [flow](#flows-record-and-replay); `viewer` opens the
-[live view](#live-view-the-viewer), and `screencast` the [video one](#screencast-live-video-over-adb).
+[live view](#live-view-the-viewer), and `screencast` the [video one](#screencast-live-video-and-control).
 
 ### Several phones
 

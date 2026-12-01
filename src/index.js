@@ -28,7 +28,7 @@
  *   codedroid-mcp flow run <file>  replay a Maestro flow on the phone, with no model in the loop
  *   codedroid-mcp doctor           check Node, adb, pairing, the daemon, the phones and the clients
  *   codedroid-mcp viewer [phone]   a page showing the phone's screen, where you can take over
- *   codedroid-mcp screencast [phone]  a live video of the phone's screen, over adb
+ *   codedroid-mcp screencast [phone]  a live view of the phone's screen, to watch and drive it
  *
  * Options: --port=<n> (or CODEDROID_MCP_PORT), default 4826. --server=<url> for pair. --no-adb (or
  * CODEDROID_MCP_ADB=0) leaves out the host-side adb tool. CODEDROID_SERIAL picks its device.
@@ -134,9 +134,10 @@ Usage:
   codedroid-mcp viewer [phone]      Open a page that shows the phone's screen while an agent drives
                                     it, where you can tap, type and press Back or Home
                                     (--interval=<seconds>, default 3)
-  codedroid-mcp screencast [phone]  Stream the phone's screen live (H.264 over adb) to a page on
-                                    this computer; the phone must be on adb (--max-fps=<n>,
-                                    --max-size=<px>, --open to open the browser)
+  codedroid-mcp screencast [phone]  Stream the phone's screen live to a page on this computer,
+                                    where you can also tap, drag, scroll and type: H.264 over adb,
+                                    else through CodeDroid (--max-fps=<n>, --max-size=<px>, --open
+                                    to open the browser)
 
 Sign in first: run setup (or login) and sign in with the Google account you use in CodeDroid, and
 every phone signed in with it is reached. Or set up one phone at a time: plug it in with USB

@@ -35,7 +35,8 @@ const INSTALL_TIMEOUT_MS = 300_000;
 const REGISTER_WAIT_MS = 60_000;
 
 // web_client's phone-setup.sh, which get.codedroid.com runs after a USB install. Each step is
-// best-effort: whatever a phone refuses, the app asks for itself.
+// best-effort: whatever a phone refuses, the app asks for itself. PROJECT_MEDIA lets CodeDroid
+// capture the screen as video for a screencast without the system asking each time.
 const TURN_ON = `
 P=${APP}
 A=$P/$P.device.CodeDroidAccessibilityService
@@ -54,6 +55,7 @@ case "$L" in
   *) settings put --user current secure enabled_accessibility_services "$L:$A" ;;
 esac
 settings put --user current secure accessibility_enabled 1
+appops set --user current $P PROJECT_MEDIA allow >/dev/null 2>&1
 am start --user current -n $P/.MainActivity >/dev/null 2>&1
 `.trim();
 

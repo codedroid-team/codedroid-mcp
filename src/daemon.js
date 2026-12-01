@@ -328,7 +328,7 @@ function jsonRpcError(res, status, id, code, message) {
  * @param {() => object | null} [options.update]  A newer release on npm, for codedroid_status; the cache by default.
  * @param {LocalPhones | null} [options.local]  The phones on this computer's adb, reached over adb. Off
  *   with phoneTransportFactory, which chooses every transport, or without the adb tool (--no-adb).
- * @param {ScreencastHub | null} [options.screencasts]  The live views of the phones (screencast.js); off without the adb tool.
+ * @param {ScreencastHub | null} [options.screencasts]  The live views of the phones (screencast.js); null for none.
  * @returns {Promise<{port: number, authToken: string, close: () => Promise<void>, phones: Phones}>}
  *   authToken is this user's daemon token (host.js ensureDaemonToken), which /mcp and /shutdown require.
  */
@@ -425,8 +425,19 @@ export async function startDaemon({
   });
   /** sessionId → { transport, server, session } */
   const sessions = new Map();
-  /** The live views: one scrcpy-server per phone on adb, shared by every client's viewers. */
-  const casts = screencasts === undefined && enableAdbTool ? new ScreencastHub({ phones, adb: local?.adb, log }) : screencasts ?? null;
+  /**
+   * The live views, shared by every client's viewers: scrcpy-server for a phone on adb, CodeDroid's
+   * own frames over a link of the cast's own for any other. Without the adb tool, never adb.
+   */
+  const casts =
+    screencasts === undefined
+      ? new ScreencastHub({
+          phones,
+          adb: enableAdbTool ? local?.adb : null,
+          openPhone: (pairing) => (phoneTransportFactory ? phoneTransportFactory(pairing) : transportTo(pairing, (msg) => log(`[${describeHost(pairing)} screencast] ${msg}`))),
+          log,
+        })
+      : screencasts;
   /** Set while the daemon itself closes its sessions: their phones stay held, as their clients come back. */
   let shuttingDown = false;
   /** Installs under way: a new session can pick one up. */
@@ -540,8 +551,9 @@ export async function startDaemon({
                 heldBy(session, createInstallTool({ phones, cwd: clientCwd(req), jobs: installJobs })),
                 ...session.localTools,
                 ...(enableAdbTool && req.headers[CLIENT_ADB_HEADER] !== "off"
-                  ? [createAdbTool({ cwd: clientCwd(req), phones }), createSetupPhoneTool({ jobs: setupJobs }), ...(casts ? [createScreencastTool(casts)] : [])]
+                  ? [createAdbTool({ cwd: clientCwd(req), phones }), createSetupPhoneTool({ jobs: setupJobs })]
                   : []),
+                ...(casts ? [createScreencastTool(casts)] : []),
               ],
               shapeTool: session.shapeTool,
               interceptCall: session.interceptCall,

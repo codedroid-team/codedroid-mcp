@@ -99,10 +99,11 @@ try {
     "instructions must reach the client at handshake, unmodified when adb is off",
   );
   const toolsA = await a.client.listTools();
-  // The phone's "echo" and the daemon's own codedroid_status; no adb with CODEDROID_MCP_ADB=0.
+  // The phone's "echo" and the daemon's own codedroid_status; no adb with CODEDROID_MCP_ADB=0, but
+  // the screencast, which then goes through CodeDroid alone.
   assert.deepEqual(
     toolsA.tools.map((t) => t.name).sort(),
-    ["batch", "codedroid_devices", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow"],
+    ["batch", "codedroid_devices", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "screencast"],
     "adb must not appear in tools/list when turned off",
   );
 
