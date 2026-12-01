@@ -702,5 +702,67 @@ for (const started of ["yesterday", 2026]) {
   }
 }
 
+// A response written as one entry per content block (Claude Code 2.1.209-2.1.304 subagent transcripts): the early
+// entries carry streaming usage, only the last the final one; the last entry of a requestId counts.
+{
+  const base = { input_tokens: 2, cache_read_input_tokens: 50000, cache_creation_input_tokens: 4300, cache_creation: { ephemeral_5m_input_tokens: 4300, ephemeral_1h_input_tokens: 0 } };
+  const e = (s, out, tool) => ({ type: "assistant", requestId: "p1", timestamp: at(s), message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "tool_use", id: tool, name: "Bash", input: {} }], usage: { ...base, output_tokens: out } } });
+  const s = summarize([e(1, 1, "b1"), e(2, 1, "b2"), e(3, 316, "b3")], { from: T0, to: T0 + 60_000 });
+  assert.equal(s.requests, 1);
+  assert.equal(s.tokens.output, 316);
+  assert.equal(s.tokens.cache_read, 50000);
+  assert.equal(s.tool_calls.total, 3);
+}
+// A subagent the session ran whose transcript sits under another session's folder is counted, once.
+{
+  const cfg = path.join(tmp, "claude-moved");
+  const p = path.join(cfg, "projects", "p");
+  fs.mkdirSync(path.join(p, "0-other", "subagents"), { recursive: true });
+  fs.mkdirSync(path.join(p, SID, "subagents"), { recursive: true });
+  const row = (rid, s, out) => asst(s, rid, "claude-opus-5-5", U(10, out));
+  fs.writeFileSync(path.join(p, `${SID}.jsonl`), jsonl([
+    row("m1", 1, 100),
+    { type: "user", timestamp: at(9), message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "done" }] }, toolUseResult: { status: "completed", agentId: "a1" } },
+    { type: "user", timestamp: at(9), toolUseResult: { agentId: "own" } },
+    { type: "user", timestamp: at(9), toolUseResult: { agentId: "gone" } }, // no transcript anywhere
+  ]));
+  fs.writeFileSync(path.join(p, "0-other", "subagents", "agent-a1.jsonl"), jsonl([row("s1", 5, 5000)]));
+  fs.writeFileSync(path.join(p, "0-other", "subagents", "agent-other.jsonl"), jsonl([row("s9", 5, 9999)])); // not this session's
+  fs.writeFileSync(path.join(p, SID, "subagents", "agent-own.jsonl"), jsonl([row("s2", 6, 20)]));
+  fs.writeFileSync(path.join(p, "0-other", "subagents", "agent-own.jsonl"), jsonl([row("s3", 6, 7777)])); // same name elsewhere: the own one wins
+  const dir = fresh();
+  usageStart({ dir, step: "run", now: T0, session: SID });
+  usageStop({ dir, now: T0 + 60_000, claudeDir: cfg });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "usage.jsonl"), "utf8").trim()).tokens.output, 5120);
+}
+// The report folder is the one whose files the step changed last: an in-place edit of a rerun folder's REPORT.md
+// counts, while the pages `e2e report` writes (REPORT.html, by rename) and usage.json do not.
+{
+  const local = (h) => new Date(2026, 10, 30, h).getTime();
+  const dir = fresh();
+  const R = (...f) => path.join(dir, "reports", ...f);
+  const page = (f) => { fs.writeFileSync(`${f}.tmp`, "<html>"); fs.renameSync(`${f}.tmp`, f); };
+  const steps = (f) => JSON.parse(fs.readFileSync(R(f, "usage.json"), "utf8")).runs.map((r) => r.step);
+  fs.mkdirSync(R("2026-11-30"), { recursive: true });
+  usageStart({ dir, step: "run", now: local(9), session: null }); fs.writeFileSync(R("2026-11-30", "REPORT.md"), "run"); usageStop({ dir, now: local(10), claudeDir });
+  page(R("2026-11-30", "REPORT.html"));
+  usageStart({ dir, step: "rerun", now: local(11), session: null }); fs.mkdirSync(R("2026-11-30-maintain")); fs.writeFileSync(R("2026-11-30-maintain", "REPORT.md"), "a"); usageStop({ dir, now: local(12), claudeDir });
+  page(R("2026-11-30", "REPORT.html"));
+  usageStart({ dir, step: "rerun", now: local(13), session: null });
+  fs.writeFileSync(R("2026-11-30-maintain", "REPORT.md"), "b"); // in place
+  page(R("2026-11-30", "REPORT.html")); // a report in the middle of the step
+  usageStop({ dir, now: local(14), claudeDir });
+  assert.deepEqual(steps("2026-11-30"), ["run"]);
+  assert.deepEqual(steps("2026-11-30-maintain"), ["rerun", "rerun"]);
+  // A file in a subfolder counts too (screenshots).
+  usageStart({ dir, step: "run", now: local(15), session: null });
+  fs.mkdirSync(R("2026-11-30", "shots"), { recursive: true });
+  fs.writeFileSync(R("2026-11-30", "shots", "a.png"), "x");
+  fs.writeFileSync(R("2026-11-30", "shots", "a.png"), "y");
+  page(R("2026-11-30-maintain", "x.html"));
+  usageStop({ dir, now: local(16), claudeDir });
+  assert.deepEqual(steps("2026-11-30"), ["run", "run"]);
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log("e2e-usage: all passed");

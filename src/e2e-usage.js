@@ -43,7 +43,6 @@ export const tokenSum = (t) => (t ? t.input + t.output + t.cache_read + t.cache_
 /** Totals of transcript entries timed within [from, to]: one count per API response (requestId), per model. */
 export function summarize(entries, { from, to }) {
   const models = {};
-  const seen = new Set();
   const tools = new Map();
   const unpriced = new Set();
   const missing = new Set(); // calls the client refused because no such tool exists: not tool calls
@@ -54,6 +53,10 @@ export function summarize(entries, { from, to }) {
       if (c?.type === "tool_result" && c.is_error && text.includes("No such tool available")) missing.add(c.tool_use_id);
     }
   }
+  // A response can be logged as several entries; older Claude Code wrote one per content block, with streaming
+  // usage on all but the last. The last entry of a requestId holds the response's usage.
+  const responses = [];
+  const last = new Map();
   for (const e of entries) {
     if (e?.type !== "assistant" || !e.message) continue;
     const t = Date.parse(e.timestamp);
@@ -62,8 +65,10 @@ export function summarize(entries, { from, to }) {
       if (c?.type === "tool_use" && typeof c.name === "string") tools.set(c.id ?? `${e.requestId}:${tools.size}`, c.name);
     }
     const key = e.requestId ?? e.message.id;
-    if (key && seen.has(key)) continue;
-    if (key) seen.add(key);
+    if (key) last.set(key, e);
+    else responses.push(e);
+  }
+  for (const e of [...responses, ...last.values()]) {
     const model = String(e.message.model ?? "unknown").replace(/\[.*\]$/, "");
     const u = e.message.usage;
     if (model === "<synthetic>" || !u) continue;
@@ -121,6 +126,25 @@ function transcripts(claudeDir, session) {
     const sub = path.join(projects, d, session, "subagents");
     let subs = [];
     try { subs = fs.readdirSync(sub).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(sub, f)); } catch { /* no subagents */ }
+    // A subagent the session ran can have its transcript under another session's folder: find the ones its
+    // tool results name (toolUseResult.agentId) that are not among its own.
+    const own = new Set(subs.map((f) => path.basename(f)));
+    const want = new Set();
+    let text = "";
+    try { text = fs.readFileSync(main, "utf8"); } catch { /* unreadable: reading the entries reports it */ }
+    for (const m of text.matchAll(/"agentId":"([^"]+)"/g)) if (!own.has(`agent-${m[1]}.jsonl`)) want.add(`agent-${m[1]}.jsonl`);
+    if (want.size) {
+      for (const pd of dirs) {
+        let sessions = [];
+        try { sessions = fs.readdirSync(path.join(projects, pd)); } catch { continue; }
+        for (const s of sessions) {
+          const sd = path.join(projects, pd, s, "subagents");
+          let names = [];
+          try { names = fs.readdirSync(sd); } catch { continue; }
+          for (const f of names) if (want.delete(f)) subs.push(path.join(sd, f));
+        }
+      }
+    }
     return [main, ...subs];
   }
   return [];
@@ -246,12 +270,23 @@ function unreported(root, rec) {
   return out;
 }
 
+/** When a file in a report folder (or below it) last changed, leaving out what `e2e report` and stop write there. */
+function changed(dir) {
+  let t = 0;
+  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, d.name);
+    if (d.isDirectory()) t = Math.max(t, changed(full));
+    else if (d.isFile() && !d.name.endsWith(".html") && d.name !== "usage.json") t = Math.max(t, fs.lstatSync(full).mtimeMs);
+  }
+  return t;
+}
+
 const REPORT_DIR = /^(\d{4}-\d{2}-\d{2})(-.+)?$/;
 
 /**
  * The report folder a step's record belongs in: of the reports/<date>/ and reports/<date>-<what>/ (a rerun's) dated
- * between the step's start and stop days, the one whose files changed last, so a step that crosses midnight still
- * finds its report and a second full run that reuses reports/<date>/ wins over an earlier rerun's. Null if none.
+ * between the step's start and stop days, the one with the file changed last (see changed), so a step that crosses
+ * midnight still finds its report and a second run that edits an existing folder wins over a newer one. Null if none.
  */
 function reportDir(root, from, now) {
   const lo = localDay(from), hi = localDay(now);
@@ -261,9 +296,9 @@ function reportDir(root, from, now) {
   for (const name of names) {
     const d = REPORT_DIR.exec(name)?.[1];
     if (!d || d < lo || d > hi) continue;
-    const st = fs.lstatSync(path.join(root, "reports", name));
-    if (!st.isDirectory()) continue;
-    const t = st.mtimeMs; // a folder's mtime moves when a file is added, removed or replaced in it
+    const full = path.join(root, "reports", name);
+    if (!fs.lstatSync(full).isDirectory()) continue;
+    const t = changed(full);
     if (t >= newest) { best = name; newest = t; }
   }
   return best;
