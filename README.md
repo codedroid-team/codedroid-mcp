@@ -148,9 +148,10 @@ Android platform-tools and a USB or wireless debugging connection. See [adb setu
   it on the phone with no model in the loop, from a terminal or CI. A flow written for Maestro runs
   too. `batch` runs several known steps in one call. See [flows](docs/reference.md#flows-record-and-replay).
 - **A screencast**: the `screencast` tool, or `npx -y @codedroid/mcp screencast`, streams the phone's
-  screen as live video to your browser while the agent drives it (the phone on adb). `viewer` is the
-  slower page where you can also tap, type and press Back or Home yourself. See
-  [screencast](docs/reference.md#screencast-live-video-over-adb).
+  screen live to your browser while the agent drives it, and you can click, drag, scroll and type
+  there to drive it yourself. Over adb it is H.264 at up to 30 fps; any other paired phone streams
+  through CodeDroid (video up to 15 fps once set up over USB, else screenshots at about 3 fps). See
+  [screencast](docs/reference.md#screencast-live-video-and-control).
 - **`install_apk`** to install a build from your computer, with no cable or shared network.
 - **An `adb` tool** that runs adb commands on your computer, to read logs and run tests. You can [turn it off](docs/reference.md#adb-setup).
 

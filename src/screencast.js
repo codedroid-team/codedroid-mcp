@@ -1,14 +1,18 @@
 /**
- * screencast — a live view of a phone's screen, served by the daemon on loopback.
+ * screencast — a live view of a phone's screen, served by the daemon on loopback, from which the
+ * person watching can also drive the phone.
  *
- * The phone must be on this computer's adb (USB, Wireless debugging, an emulator). The daemon
- * pushes scrcpy-server (Apache-2.0, pinned in scrcpy-stream.js) to it, runs it with app_process
- * capturing the display into a hardware H.264 encoder, forwards a port to its socket and relays
- * the packets as they are to a page's WebSocket; the page decodes them with WebCodecs. Nothing is
- * decoded here, nothing queues behind the agent's calls, and the phone spends no screenshots.
+ * A phone on this computer's adb (USB, Wireless debugging, an emulator): the daemon pushes
+ * scrcpy-server (Apache-2.0, pinned in scrcpy-stream.js) to it, runs it with app_process capturing
+ * the display into a hardware H.264 encoder, forwards a port to its socket and relays the packets
+ * as they are to a page's WebSocket; the page decodes them with WebCodecs. The page's taps, drags,
+ * scrolls, keys and text go to the server's control socket, once the phone's lease allows them.
  *
- *   ScrcpySource   one server on one phone: start, the packets, the last config and group of
- *                  pictures for a viewer joining late, stop.
+ * Any other paired phone: CodeDroid sends the frames itself over a link of the cast's own
+ * (relay-cast.js), as video when it may capture the screen without asking, else as screenshots.
+ *
+ *   ScrcpySource   one server on one phone: start, the packets, input, stop (cast-source.js has
+ *                  what a viewer joining late needs).
  *   ScreencastHub  one source per phone, their viewers, the page and its WebSocket under
  *                  /cast/<token>/ on the daemon's HTTP server, the tool.
  *
@@ -21,28 +25,41 @@ import net from "net";
 import os from "os";
 import path from "path";
 import { promisify } from "util";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { WebSocketServer } from "ws";
 import { adbLocations, modelMatches } from "./adb-tool.js";
-import { describeHost, findHost } from "./host.js";
+import { CastSource } from "./cast-source.js";
+import { describeHost, deviceKey, findHost } from "./host.js";
 import { adbRunner } from "./phone-setup.js";
 import { DEVICE_SCHEMA } from "./phones.js";
+import { RelaySource } from "./relay-cast.js";
 import {
   CODEC_H264,
+  INJECT_TEXT_MAX_BYTES,
+  KEYCODES,
   SCRCPY_SERVER_SHA256,
   SCRCPY_SERVER_URL,
   SCRCPY_VERSION,
   SERVER_DEVICE_PATH,
   ScrcpyStreamParser,
-  framePacket,
+  TOUCH,
+  clipboardMessage,
+  keyMessage,
+  scrollMessage,
   serverCommand,
-  sessionPacket,
   socketName,
+  textMessage,
+  touchMessage,
 } from "./scrcpy-stream.js";
 import { VERSION } from "./version.js";
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULTS = { maxFps: 30, maxSize: 1280, bitRate: 4_000_000 };
+/** Over adb: the display through a hardware encoder. Through CodeDroid: a phone's uplink, so less. */
+export const DEFAULTS = {
+  adb: { maxFps: 30, maxSize: 1280, bitRate: 4_000_000 },
+  phone: { maxFps: 15, maxSize: 1280, bitRate: 2_000_000, quality: 70 },
+};
 const LIMITS = { maxFps: [1, 60], maxSize: [480, 2160] };
 /** A cast nobody watches for this long stops: a page never opened, or closed. */
 export const IDLE_MS = 2 * 60_000;
@@ -50,15 +67,23 @@ export const IDLE_MS = 2 * 60_000;
 const START_TIMEOUT_MS = 25_000;
 const CONNECT_RETRY_MS = 100;
 const ADB_TIMEOUT_MS = 15_000;
-/** Packets kept since the last key frame for a viewer joining late; past this, it waits for the next one. */
-const GOP_MAX_BYTES = 8 * 1024 * 1024;
 /** A viewer this far behind is skipped to the next key frame rather than fed stale frames. */
 const VIEWER_BACKLOG_BYTES = 4 * 1024 * 1024;
 const SERVER_LOG_LINES = 20;
+/** How long the phone's word on whether this computer may act holds, for the page's input over adb. */
+const LEASE_CHECK_MS = 2_000;
+const LEASE_CHECK_TIMEOUT_MS = 3_000;
+/** Biggest page message read: a paste of text. */
+const MAX_INPUT_BYTES = 64 * 1024;
+const MAX_TEXT_CHARS = 1_000;
+const KEYS = new Set(["back", "home", "recents", "enter", "backspace"]);
+/** One picture's height scrolled is this many wheel notches on the phone. */
+const NOTCHES_PER_PICTURE = 10;
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const text = (value) => ({ content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }] });
 const failure = (message) => ({ ...text(message), isError: true });
+const unit = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 
 /** The pinned scrcpy-server on this computer: ~/.codedroid/scrcpy-server-v<version>, downloaded once and checked by hash. */
 export async function ensureScrcpyServer({ home = os.homedir(), env = process.env, download = fetch } = {}) {
@@ -105,8 +130,18 @@ export function parseDevicesLong(output) {
     .map((m) => ({ serial: m[1], state: m[2], model: /\bmodel:(\S+)/.exec(m[3])?.[1] ?? null }));
 }
 
+/** [text] as scrcpy control messages: typed through the key map when it is printable ASCII, else pasted. */
+export function textMessages(value) {
+  if (/^[\x20-\x7e]*$/.test(value)) {
+    const messages = [];
+    for (let i = 0; i < value.length; i += INJECT_TEXT_MAX_BYTES) messages.push(textMessage(value.slice(i, i + INJECT_TEXT_MAX_BYTES)));
+    return messages;
+  }
+  return [clipboardMessage(value, true)];
+}
+
 /**
- * scrcpy-server on one phone, from push to stop.
+ * scrcpy-server on one phone, from push to stop, with its control socket for the page's input.
  *
  * @param {object} options
  * @param {string} options.serial
@@ -114,38 +149,29 @@ export function parseDevicesLong(output) {
  * @param {(args: string[], opts?: object) => Promise<string>} options.adb  push, forward (phone-setup.js adbRunner)
  * @param {(serial: string, command: string) => import("child_process").ChildProcess} options.spawnShell  `adb -s <serial> shell <command>`, kept running
  * @param {(port: number) => net.Socket} [options.connect]
+ * @param {() => Promise<string | null>} [options.mayAct]  null when the page may act now, else why not
  * @param {(msg: string) => void} [options.log]
  */
-export class ScrcpySource {
-  constructor({ serial, jar, adb, spawnShell, connect = (port) => net.connect({ host: "127.0.0.1", port }), maxFps, maxSize, bitRate, log = () => {} }) {
+export class ScrcpySource extends CastSource {
+  constructor({ serial, jar, adb, spawnShell, connect = (port) => net.connect({ host: "127.0.0.1", port }), maxFps, maxSize, bitRate, mayAct = async () => null, log = () => {} }) {
+    super({ settings: { maxFps, maxSize, bitRate }, log });
     this.serial = serial;
-    this.settings = { maxFps, maxSize, bitRate };
-    this.name = null;
-    this.width = null;
-    this.height = null;
-    this.frames = 0;
-    this.bytes = 0;
-    this.startedAt = null;
-    /** Set by the hub: the stream ended, with why. */
-    this.onclose = null;
     this._jar = jar;
     this._adb = adb;
     this._spawnShell = spawnShell;
     this._connect = connect;
-    this._log = log;
+    this._mayAct = mayAct;
     this._scid = randomBytes(4).toString("hex").replace(/^[89a-f]/, "7");
     this._port = null;
     this._child = null;
     this._socket = null;
+    this._control = null;
     this._parser = new ScrcpyStreamParser();
-    this._listeners = new Set();
-    this._session = null;
-    this._config = null;
-    this._gop = [];
-    this._gopBytes = 0;
     this._serverLog = [];
-    this._closed = false;
     this._closeReason = null;
+    this._inputs = Promise.resolve();
+    /** The page's gesture under way was refused at its start: the rest of it is dropped. */
+    this._refusedGesture = false;
   }
 
   /** Lines the server wrote, newest last: what went wrong when it did. */
@@ -155,18 +181,14 @@ export class ScrcpySource {
 
   /** Resolves once the first frame arrived, so the caller can tell the viewer what it will see. */
   async start() {
-    const started = new Promise((resolve, reject) => {
-      this._firstFrame = { resolve, reject };
-    });
-    // A failure before the await below rejects it with nobody listening yet; the catch rethrows it.
-    started.catch(() => {});
+    const started = this._firstFramePromise();
     try {
       await this._adb(["push", this._jar, SERVER_DEVICE_PATH], { serial: this.serial, timeout: ADB_TIMEOUT_MS });
       const forwarded = await this._adb(["forward", "tcp:0", `localabstract:${socketName(this._scid)}`], { serial: this.serial, timeout: ADB_TIMEOUT_MS });
       const port = /^(\d+)\s*$/m.exec(forwarded)?.[1];
       if (!port) throw new Error(`adb could not forward a port to ${this.serial}: ${forwarded.trim() || "no answer"}`);
       this._port = Number(port);
-      const child = this._spawnShell(this.serial, serverCommand({ scid: this._scid, ...this.settings }));
+      const child = this._spawnShell(this.serial, serverCommand({ scid: this._scid, ...this.settings, control: true }));
       this._child = child;
       for (const stream of [child.stdout, child.stderr]) {
         stream?.on("data", (chunk) => this._serverSaid(chunk));
@@ -196,7 +218,11 @@ export class ScrcpySource {
     }
   }
 
-  /** In forward mode adb accepts before the server listens, then closes with nothing said: try again until a byte comes. */
+  /**
+   * In forward mode adb accepts before the server listens, then closes with nothing said: try again
+   * until a byte comes. That byte is the video socket's; the server then waits for the control
+   * socket, a second connection, before it says anything more.
+   */
   _connectUntilAnswered(deadline) {
     if (this._closed) return;
     const socket = this._connect(this._port);
@@ -205,6 +231,7 @@ export class ScrcpySource {
       if (!answered) {
         answered = true;
         this._socket = socket;
+        this._openControl();
       }
       this._receive(chunk);
     });
@@ -215,90 +242,88 @@ export class ScrcpySource {
     });
   }
 
+  _openControl() {
+    const control = this._connect(this._port);
+    this._control = control;
+    // What the server sends back (clipboard, uhid output) is not used; read so it never backs up.
+    control.on("data", () => {});
+    control.on("error", () => {});
+    control.on("close", () => {
+      if (this._control === control) this._control = null;
+    });
+  }
+
   _receive(chunk) {
     for (const event of this._parser.push(chunk)) {
       if (event.type === "device") this.name = event.name;
       else if (event.type === "codec") {
         if (event.id !== CODEC_H264) this._close(`scrcpy-server sent codec 0x${event.id.toString(16)}, not h264.`);
       } else if (event.type === "disabled") this._close(event.error ? `scrcpy-server could not start the encoder on ${this.serial}.` : "scrcpy-server sent no video.");
-      else if (event.type === "session") {
-        this.width = event.width;
-        this.height = event.height;
-        this._session = sessionPacket(event);
-        this._config = null;
-        this._gop = [];
-        this._gopBytes = 0;
-        this._emit(this._session, event);
-      } else if (event.type === "packet") {
-        const framed = framePacket(event);
-        if (event.config) this._config = framed;
-        else {
-          this.frames++;
-          this.bytes += event.data.length;
-          if (event.keyFrame) {
-            this._gop = [];
-            this._gopBytes = 0;
-          }
-          if (this._gop.length || event.keyFrame) {
-            this._gop.push(framed);
-            this._gopBytes += framed.length;
-            if (this._gopBytes > GOP_MAX_BYTES) {
-              this._gop = [];
-              this._gopBytes = 0;
-            }
-          }
-          this._firstFrame?.resolve();
-          this._firstFrame = null;
-        }
-        this._emit(framed, event);
-      }
+      else if (event.type === "session") this._setSession(event.width, event.height);
+      else if (event.type === "packet") this._video(event);
     }
   }
 
-  _emit(framed, event) {
-    for (const listener of this._listeners) listener(framed, event);
+  /** The page's input, one at a time in order. Resolves null, or what to tell the person. */
+  input(event) {
+    const run = this._inputs.then(() => this._input(event));
+    this._inputs = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
-  /**
-   * [listener](framed, event) gets every packet from now on, after what it needs to decode the
-   * next one: the display size, the codec config and the frames since the last key frame.
-   * Returns the function that unsubscribes.
-   */
-  subscribe(listener) {
-    if (this._session) listener(this._session, { type: "session" });
-    if (this._config) listener(this._config, { type: "packet", config: true });
-    for (const framed of this._gop) listener(framed, { type: "packet", keyFrame: framed === this._gop[0] });
-    this._listeners.add(listener);
-    return () => this._listeners.delete(listener);
+  async _input(event) {
+    if (this._closed) return null;
+    if (!this._control) return "The phone's control socket is not open.";
+    const starts = event.type !== "touch" || event.action === "down";
+    if (starts) {
+      const refused = await this._mayAct();
+      this._refusedGesture = event.type === "touch" && !!refused;
+      if (refused) return refused;
+    } else if (this._refusedGesture) return null;
+    const { width, height } = this;
+    switch (event.type) {
+      case "touch":
+        this._write(touchMessage({ action: TOUCH[event.action === "cancel" ? "up" : event.action], x: event.x * width, y: event.y * height, width, height }));
+        return null;
+      case "scroll":
+        this._write(scrollMessage({ x: event.x * width, y: event.y * height, width, height, h: -event.dx * NOTCHES_PER_PICTURE, v: -event.dy * NOTCHES_PER_PICTURE }));
+        return null;
+      case "key":
+        this._write(keyMessage(0, KEYCODES[event.key]));
+        this._write(keyMessage(1, KEYCODES[event.key]));
+        return null;
+      case "text":
+        for (const message of textMessages(event.text)) this._write(message);
+        return null;
+      case "video":
+        return "This cast is already video, over adb.";
+      default:
+        return null;
+    }
   }
 
-  get viewers() {
-    return this._listeners.size;
-  }
-
-  stop(reason = "stopped") {
-    this._close(reason);
+  _write(message) {
+    this._control?.write(message);
   }
 
   _close(reason) {
-    if (this._closed) return;
-    this._closed = true;
-    this._closeReason = reason;
-    this._firstFrame?.reject(new Error(`${reason}${this._serverLog.length ? `\nscrcpy-server said:\n${this.serverLog}` : ""}`));
-    this._firstFrame = null;
+    this._closeReason ??= reason;
+    if (!super._close(reason, this._serverLog.length ? `\nscrcpy-server said:\n${this.serverLog}` : "")) return;
     this._socket?.destroy();
+    this._control?.destroy();
     this._child?.kill();
     if (this._port) this._adb(["forward", "--remove", `tcp:${this._port}`], { serial: this.serial, timeout: ADB_TIMEOUT_MS }).catch(() => {});
-    this._listeners.clear();
-    this.onclose?.(reason);
   }
 }
 
-/** A setting from the tool's arguments, within its limits, else the default. */
-function setting(name, value) {
+/** A setting from the tool's arguments, within its limits, else [fallback]. */
+function setting(name, value, fallback) {
   const [min, max] = LIMITS[name];
   const number = Number(value);
-  if (value === undefined || value === null || value === "") return DEFAULTS[name];
+  if (value === undefined || value === null || value === "") return fallback;
   if (!Number.isInteger(number) || number < min || number > max) throw new Error(`${name === "maxFps" ? "max_fps" : "max_size"} takes a whole number from ${min} to ${max}.`);
   return number;
 }
@@ -318,20 +343,47 @@ function originAllowed(origin, hostHeader) {
   }
 }
 
+/** A page message as input, or null for anything malformed: {type, ...} with its values checked. */
+export function pageInput(message) {
+  if (!message || typeof message !== "object") return null;
+  switch (message.type) {
+    case "touch":
+      return ["down", "move", "up", "cancel"].includes(message.action) && unit(message.x) && unit(message.y)
+        ? { type: "touch", action: message.action, x: message.x, y: message.y }
+        : null;
+    case "scroll": {
+      const delta = (value) => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 10;
+      return unit(message.x) && unit(message.y) && delta(message.dx) && delta(message.dy)
+        ? { type: "scroll", x: message.x, y: message.y, dx: message.dx, dy: message.dy }
+        : null;
+    }
+    case "key":
+      return KEYS.has(message.key) ? { type: "key", key: message.key } : null;
+    case "text":
+      return typeof message.text === "string" && message.text.length > 0 && message.text.length <= MAX_TEXT_CHARS ? { type: "text", text: message.text } : null;
+    case "video":
+      return { type: "video" };
+    default:
+      return null;
+  }
+}
+
 /**
  * The daemon's screencasts: one per phone, shared by every viewer and every MCP client.
  *
  * @param {object} options
  * @param {import("./phones.js").Phones} options.phones  the pairings, to name a phone as other tools do
- * @param {(args: string[], opts?: object) => Promise<string>} [options.adb]
+ * @param {((args: string[], opts?: object) => Promise<string>) | null} [options.adb]  null: no adb, every cast through CodeDroid
  * @param {(serial: string, command: string) => import("child_process").ChildProcess} [options.spawnShell]
  * @param {(port: number) => net.Socket} [options.connect]
  * @param {() => Promise<string>} [options.serverJar]  ensureScrcpyServer by default
+ * @param {(pairing: object) => Promise<import("@modelcontextprotocol/sdk/shared/transport.js").Transport>} [options.openPhone]
+ *   a started link of the cast's own to a paired phone (the daemon's transportTo)
  * @param {number} [options.idleMs]
  * @param {(msg: string) => void} [options.log]
  */
 export class ScreencastHub {
-  constructor({ phones, adb = adbRunner(), spawnShell, connect, serverJar, idleMs = IDLE_MS, env = process.env, log = () => {} }) {
+  constructor({ phones, adb = adbRunner(), spawnShell, connect, serverJar, openPhone = null, idleMs = IDLE_MS, env = process.env, log = () => {} }) {
     this._phones = phones;
     this._adb = adb;
     this._env = env;
@@ -339,16 +391,17 @@ export class ScreencastHub {
     this._spawnShell = spawnShell ?? ((serial, command) => this._spawnAdbShell(serial, command));
     this._connect = connect;
     this._serverJar = serverJar ?? (() => ensureScrcpyServer({ env }));
+    this._openPhone = openPhone;
     this._idleMs = idleMs;
     this._log = log;
     /** The daemon's address, set once it listens: http://127.0.0.1:<port> */
     this.baseUrl = null;
-    /** serial → cast */
+    /** key (an adb serial, or phone:<device id>) → cast */
     this._casts = new Map();
-    /** serial → the start under way */
+    /** key → the start under way */
     this._starting = new Map();
     this._byToken = new Map();
-    this._wss = new WebSocketServer({ noServer: true });
+    this._wss = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT_BYTES });
     this._adbBinary = null;
     this._closed = false;
   }
@@ -358,13 +411,28 @@ export class ScreencastHub {
     return child;
   }
 
-  /** The phone [selector] names, as an adb serial: an adb serial itself, a pairing's, a pairing matched by model, or an adb model. */
-  async serialFor(selector) {
+  /** The devices on adb, ready; none without adb or when it cannot be run. */
+  async _attached() {
+    if (!this._adb) return [];
+    try {
+      return parseDevicesLong(await this._adb(["devices", "-l"], { timeout: ADB_TIMEOUT_MS })).filter((d) => d.state === "device");
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /**
+   * The phone [selector] names, and how to reach it: {kind: "adb", key: serial, serial, pairing,
+   * label} when it is on adb (an adb serial itself, a pairing's, a pairing matched by model, or an
+   * adb model), else {kind: "phone", key, pairing, label} through CodeDroid.
+   */
+  async targetFor(selector) {
     const wanted = String(selector ?? "").trim();
-    const attached = parseDevicesLong(await this._adb(["devices", "-l"], { timeout: ADB_TIMEOUT_MS })).filter((d) => d.state === "device");
+    const attached = await this._attached();
     const list = attached.length ? attached.map((d) => `${d.serial}${d.model ? ` (${d.model})` : ""}`).join(", ") : "none";
+    const onAdb = (serial, pairing, label) => ({ kind: "adb", key: serial, serial, pairing, label });
     const own = attached.find((d) => d.serial === wanted);
-    if (own) return { serial: own.serial, pairing: null, label: own.model ?? own.serial };
+    if (own) return onAdb(own.serial, null, own.model ?? own.serial);
     const pairings = this._phones.sync().map((e) => e.pairing);
     let pairing;
     if (wanted) {
@@ -373,53 +441,76 @@ export class ScreencastHub {
       } catch (e) {
         // Not a pairing: a device on adb named by its model, as adb lists it, such as an emulator with no CodeDroid.
         const byModel = attached.filter((d) => d.model?.toLowerCase().includes(wanted.toLowerCase()));
-        if (byModel.length === 1) return { serial: byModel[0].serial, pairing: null, label: byModel[0].model };
-        throw new Error(`${e.message} On adb: ${list}.`);
+        if (byModel.length === 1) return onAdb(byModel[0].serial, null, byModel[0].model);
+        throw new Error(this._adb ? `${e.message} On adb: ${list}.` : e.message);
       }
     } else if (pairings.length === 1) pairing = pairings[0];
-    else if (!pairings.length && attached.length === 1) return { serial: attached[0].serial, pairing: null, label: attached[0].model ?? attached[0].serial };
-    else if (!pairings.length) throw new Error(`Name the phone with device: on adb are ${list}.`);
+    else if (!pairings.length && attached.length === 1) return onAdb(attached[0].serial, null, attached[0].model ?? attached[0].serial);
+    else if (!pairings.length) throw new Error(this._adb ? `Name the phone with device: on adb are ${list}.` : "This computer is not paired with a phone.");
     else throw new Error(`${pairings.length} phones are paired; say which with device (an id, a model, or an adb serial): ${pairings.map(describeHost).join(", ")}.`);
-    if (pairing.serial && attached.some((d) => d.serial === pairing.serial)) return { serial: pairing.serial, pairing, label: describeHost(pairing) };
+    const label = describeHost(pairing);
+    if (pairing.serial && attached.some((d) => d.serial === pairing.serial)) return onAdb(pairing.serial, pairing, label);
     const matches = attached.filter((d) => d.model && pairing.device?.model && modelMatches(pairing.device.model, d.model));
-    if (matches.length === 1) return { serial: matches[0].serial, pairing, label: describeHost(pairing) };
+    if (matches.length === 1) return onAdb(matches[0].serial, pairing, label);
     if (matches.length > 1) throw new Error(`Several devices on adb are ${pairing.device.model}; pass its adb serial as device: ${list}.`);
-    throw new Error(
-      `${describeHost(pairing)} is not on this computer's adb (on adb: ${list}). The screencast runs over adb: connect the phone with USB debugging or Wireless debugging, then try again.`,
-    );
+    if (!this._openPhone) {
+      throw new Error(`${label} is not on this computer's adb (on adb: ${list}). Connect the phone with USB debugging or Wireless debugging, then try again.`);
+    }
+    return { kind: "phone", key: `phone:${deviceKey(pairing)}`, pairing, label };
   }
 
-  /** Starts a cast of the phone, or returns the one running: {url, serial, label, name, width, height, settings, reused}. */
+  /** Starts a cast of the phone, or returns the one running: {url, source, mode, label, name, width, height, settings, reused, ...}. */
   async start({ device, max_fps, max_size } = {}) {
     if (this._closed) throw new Error("The daemon is shutting down.");
     if (!this.baseUrl) throw new Error("The daemon is not listening yet.");
-    const settings = { maxFps: setting("maxFps", max_fps), maxSize: setting("maxSize", max_size), bitRate: DEFAULTS.bitRate };
-    const target = await this.serialFor(device);
-    // A start under way for this phone: wait for it (sharing its error) rather than run a second server.
-    for (let pending; (pending = this._starting.get(target.serial)); ) await pending;
-    const running = this._casts.get(target.serial);
+    const target = await this.targetFor(device);
+    const defaults = DEFAULTS[target.kind];
+    const settings = { ...defaults, maxFps: setting("maxFps", max_fps, defaults.maxFps), maxSize: setting("maxSize", max_size, defaults.maxSize) };
+    // A start under way for this phone: wait for it (sharing its error) rather than run a second source.
+    for (let pending; (pending = this._starting.get(target.key)); ) await pending;
+    const running = this._casts.get(target.key);
     if (running) {
       this._touch(running);
       return this._describe(running, true);
     }
     const launch = this._launch(target, settings);
-    this._starting.set(target.serial, launch);
+    this._starting.set(target.key, launch);
     try {
       return this._describe(await launch, false);
     } finally {
-      if (this._starting.get(target.serial) === launch) this._starting.delete(target.serial);
+      if (this._starting.get(target.key) === launch) this._starting.delete(target.key);
     }
   }
 
   async _launch(target, settings) {
-    if (this._ownSpawn) this._adbBinary ??= await findAdb(this._env);
-    const jar = await this._serverJar();
-    const source = new ScrcpySource({ ...target, jar, adb: this._adb, spawnShell: this._spawnShell, connect: this._connect, ...settings, log: this._log });
-    const cast = { token: randomBytes(16).toString("hex"), serial: target.serial, label: target.label, source, viewers: new Set(), idleTimer: null };
-    this._casts.set(target.serial, cast);
+    let source;
+    if (target.kind === "adb") {
+      if (this._ownSpawn) this._adbBinary ??= await findAdb(this._env);
+      const jar = await this._serverJar();
+      source = new ScrcpySource({
+        serial: target.serial,
+        jar,
+        adb: this._adb,
+        spawnShell: this._spawnShell,
+        connect: this._connect,
+        ...settings,
+        mayAct: () => this._mayAct(target),
+        log: this._log,
+      });
+    } else {
+      source = new RelaySource({
+        open: () => this._openPhone(target.pairing),
+        label: target.label,
+        name: target.pairing.device?.model ?? target.label,
+        settings,
+        log: this._log,
+      });
+    }
+    const cast = { token: randomBytes(16).toString("hex"), key: target.key, kind: target.kind, label: target.label, source, viewers: new Set(), idleTimer: null };
+    this._casts.set(target.key, cast);
     this._byToken.set(cast.token, cast);
     source.onclose = (reason) => {
-      this._log(`Screencast of ${target.serial} ended: ${reason}`);
+      this._log(`Screencast of ${target.label} ended: ${reason}`);
       this._forget(cast);
     };
     try {
@@ -432,11 +523,45 @@ export class ScreencastHub {
     return cast;
   }
 
+  /**
+   * Whether the page may act on a phone over adb now, as the phone's lease says (CodeDroid's
+   * device_info): null, or why not. scrcpy's input never passes CodeDroid, so this is the only
+   * check; a phone with no CodeDroid link (an emulator) has no lease to cross. Asked at most every
+   * LEASE_CHECK_MS.
+   */
+  async _mayAct(target) {
+    const now = Date.now();
+    if (target.leaseCheck && now - target.leaseCheck.at < LEASE_CHECK_MS) return target.leaseCheck.answer;
+    let answer = null;
+    const key = target.pairing && deviceKey(target.pairing);
+    const client = key && this._phones.sync().find((e) => deviceKey(e.pairing) === key)?.manager?.current;
+    if (client) {
+      try {
+        const result = await client.request(
+          { method: "tools/call", params: { name: "device_info", arguments: {} } },
+          CallToolResultSchema,
+          { timeout: LEASE_CHECK_TIMEOUT_MS },
+        );
+        const info = JSON.parse(result.content?.[0]?.text ?? "{}");
+        if (info.task_running) answer = "CodeDroid is running a task on the phone: wait for it, or stop it there.";
+        else if (info.status === "in_use" && info.lease && !info.lease.yours && !info.lease.same_computer) {
+          answer = `${info.lease.holder} is using this phone${info.lease.purpose ? ` for "${info.lease.purpose}"` : ""}; it is free in ${info.lease.frees_in_s} s at most.`;
+        }
+      } catch (e) {
+        // No word from CodeDroid: adb's own authorization stands.
+      }
+    }
+    target.leaseCheck = { at: now, answer };
+    return answer;
+  }
+
   _describe(cast, reused) {
     const { source } = cast;
     return {
       url: `${this.baseUrl}/cast/${cast.token}/`,
-      serial: cast.serial,
+      source: cast.kind,
+      mode: source.mode,
+      ...(cast.kind === "adb" ? { serial: cast.key } : { video: source.video }),
       label: cast.label,
       name: source.name,
       width: source.width,
@@ -460,13 +585,13 @@ export class ScreencastHub {
     let casts;
     if (device === undefined || device === null || device === "") casts = [...this._casts.values()];
     else {
-      let serial;
+      let key;
       try {
-        serial = (await this.serialFor(device)).serial;
+        key = (await this.targetFor(device)).key;
       } catch (e) {
-        serial = String(device).trim();
+        key = String(device).trim();
       }
-      casts = [this._casts.get(serial)].filter(Boolean);
+      casts = [this._casts.get(key)].filter(Boolean);
     }
     for (const cast of casts) cast.source.stop("stopped");
     return casts.length;
@@ -474,7 +599,7 @@ export class ScreencastHub {
 
   _forget(cast) {
     clearTimeout(cast.idleTimer);
-    if (this._casts.get(cast.serial) === cast) this._casts.delete(cast.serial);
+    if (this._casts.get(cast.key) === cast) this._casts.delete(cast.key);
     this._byToken.delete(cast.token);
     for (const ws of cast.viewers) ws.close(1001, "the screencast ended");
     cast.viewers.clear();
@@ -537,21 +662,51 @@ export class ScreencastHub {
     const { source } = cast;
     cast.viewers.add(ws);
     this._touch(cast);
-    ws.send(JSON.stringify({ type: "hello", mode: "h264", label: cast.label, name: source.name, width: source.width, height: source.height, settings: source.settings, bridge: VERSION }));
+    ws.send(
+      JSON.stringify({
+        type: "hello",
+        source: cast.kind,
+        mode: source.mode,
+        video: source.video ?? null,
+        label: cast.label,
+        name: source.name,
+        width: source.width,
+        height: source.height,
+        settings: source.settings,
+        bridge: VERSION,
+      }),
+    );
     let waitingForKey = false;
-    const unsubscribe = source.subscribe((framed, event) => {
+    const unsubscribe = source.subscribe((packet, event) => {
       if (ws.readyState !== ws.OPEN) return;
+      if (typeof packet === "string") return void ws.send(packet);
       const resync = event.type === "session" || event.config;
-      if (!resync && ws.bufferedAmount > VIEWER_BACKLOG_BYTES) waitingForKey = true;
+      if (!resync && ws.bufferedAmount > VIEWER_BACKLOG_BYTES) waitingForKey = event.type !== "jpeg";
+      if (event.type === "jpeg" && ws.bufferedAmount > VIEWER_BACKLOG_BYTES) return;
       if (waitingForKey && !resync && !event.keyFrame) return;
       waitingForKey = false;
-      ws.send(framed, { binary: true });
+      ws.send(packet, { binary: true });
+    });
+    source.refresh?.();
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) return;
+      let event;
+      try {
+        event = pageInput(JSON.parse(String(data)));
+      } catch (e) {
+        event = null;
+      }
+      if (!event) return;
+      source.input?.(event).then(
+        (notice) => notice && ws.readyState === ws.OPEN && ws.send(JSON.stringify({ type: "notice", message: notice })),
+        () => {},
+      );
     });
     ws.on("error", () => {});
     ws.on("close", () => {
       unsubscribe();
       cast.viewers.delete(ws);
-      if (this._casts.get(cast.serial) === cast) this._touch(cast);
+      if (this._casts.get(cast.key) === cast) this._touch(cast);
     });
   }
 
@@ -568,26 +723,61 @@ function page(cast) {
 <title>CodeDroid screencast</title>
 <style>
   body { margin: 0; font: 14px system-ui, sans-serif; background: #111; color: #ddd; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px; }
-  canvas { max-height: 88vh; max-width: 95vw; border-radius: 12px; background: #000; }
+  canvas { max-height: 82vh; max-width: 95vw; border-radius: 12px; background: #000; touch-action: none; outline: none; }
+  canvas.control { cursor: pointer; }
+  #bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  button { font: inherit; color: #eee; background: #2a2a2a; border: 1px solid #3a3a3a; border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+  button:hover { background: #353535; }
+  button[hidden] { display: none; }
+  label { color: #aaa; display: flex; gap: 4px; align-items: center; margin-left: 6px; }
   #status { color: #999; min-height: 1.2em; }
+  #notice { color: #e8b04a; min-height: 1.2em; text-align: center; max-width: 95vw; }
 </style>
-<canvas id="screen" width="2" height="2"></canvas>
+<div id="bar">
+  <button data-key="back" title="Back">Back</button>
+  <button data-key="home" title="Home">Home</button>
+  <button data-key="recents" title="Recent apps">Recents</button>
+  <button id="video" hidden title="Ask the phone to share its screen as video: someone taps Start on it">Video</button>
+  <label title="Clicks, drags, scrolls and typing on this page go to the phone"><input type="checkbox" id="control"> Control</label>
+</div>
+<canvas id="screen" width="2" height="2" tabindex="0"></canvas>
 <div id="status">Connecting</div>
+<div id="notice"></div>
 <script>
   const canvas = document.getElementById("screen");
   const status = document.getElementById("status");
+  const notice = document.getElementById("notice");
+  const videoButton = document.getElementById("video");
+  const controlBox = document.getElementById("control");
   const context = canvas.getContext("2d");
   const label = ${JSON.stringify(cast.label)};
+  let ws = null;
+  let source = null;
+  let mode = "h264";
   let decoder = null;
   let config = null;
   let haveKey = false;
   let frames = 0;
   let shown = 0;
   let lastTick = performance.now();
+  let decodingJpeg = false;
+  let nextJpeg = null;
+  let noticeTimer = null;
   const say = (message) => { status.textContent = message; };
-  if (typeof VideoDecoder === "undefined") {
-    say("This browser has no WebCodecs: open the page in Chrome, Edge, Safari 16.4+ or Firefox 130+.");
-  }
+  const tell = (message) => {
+    notice.textContent = message;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice.textContent = ""; }, 6000);
+  };
+  const send = (message) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); };
+  controlBox.checked = localStorage.getItem("codedroid-cast-control") !== "off";
+  const syncControl = () => {
+    canvas.classList.toggle("control", controlBox.checked);
+    localStorage.setItem("codedroid-cast-control", controlBox.checked ? "on" : "off");
+  };
+  controlBox.addEventListener("change", syncControl);
+  syncControl();
+  const showVideoButton = () => { videoButton.hidden = !(source === "phone" && mode === "jpeg"); };
   function avcCodecString(bytes) {
     let start = 0;
     while (start < bytes.length && bytes[start] === 0) start++;
@@ -612,12 +802,47 @@ function page(cast) {
     decoder.configure({ codec, optimizeForLatency: true });
     haveKey = false;
   }
+  function setMode(next) {
+    mode = next;
+    config = null;
+    haveKey = false;
+    if (decoder && decoder.state !== "closed") decoder.close();
+    decoder = null;
+    if (mode === "h264" && typeof VideoDecoder === "undefined") {
+      say("This browser has no WebCodecs: open the page in Chrome, Edge, Safari 16.4+ or Firefox 130+.");
+    }
+    showVideoButton();
+  }
+  function drawJpeg(buffer) {
+    if (decodingJpeg) { nextJpeg = buffer; return; }
+    decodingJpeg = true;
+    createImageBitmap(new Blob([buffer], { type: "image/jpeg" })).then((bitmap) => {
+      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+      }
+      context.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      shown++;
+    }, () => {}).finally(() => {
+      decodingJpeg = false;
+      const next = nextJpeg;
+      nextJpeg = null;
+      if (next) drawJpeg(next);
+    });
+  }
   function onPacket(buffer) {
     const view = new DataView(buffer);
     const high = view.getUint32(0);
-    if (high & 0x80000000) {
+    // A session packet: the size. A JPEG starts with 0xFF, never 0x80.
+    if (buffer.byteLength === 12 && high === 0x80000000) {
       canvas.width = view.getUint32(4);
       canvas.height = view.getUint32(8);
+      return;
+    }
+    if (mode === "jpeg") {
+      frames++;
+      drawJpeg(buffer);
       return;
     }
     const data = new Uint8Array(buffer, 12);
@@ -644,26 +869,105 @@ function page(cast) {
     frames++;
   }
   function connect() {
-    const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + location.pathname + "ws");
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + location.pathname + "ws");
     ws.binaryType = "arraybuffer";
     ws.onmessage = (event) => {
-      if (typeof event.data === "string") {
-        const hello = JSON.parse(event.data);
-        document.title = "CodeDroid screencast: " + (hello.label || hello.name || "");
-        say("Live: " + (hello.label || hello.name) + ", " + hello.width + "x" + hello.height);
-        return;
-      }
-      onPacket(event.data);
+      if (typeof event.data !== "string") return onPacket(event.data);
+      const message = JSON.parse(event.data);
+      if (message.type === "hello") {
+        source = message.source;
+        document.title = "CodeDroid screencast: " + (message.label || message.name || "");
+        say("Live: " + (message.label || message.name));
+        if (source === "phone" && message.video === "needs_consent") tell("Screenshots, about 3 a second. For video, press Video and tap Start on the phone, or set the phone up once over USB (npx -y @codedroid/mcp setup).");
+      } else if (message.type === "mode") setMode(message.mode);
+      else if (message.type === "notice") tell(message.message);
     };
     ws.onclose = (event) => say(event.reason || "The screencast ended. Start it again with the screencast tool, then reload.");
     ws.onerror = () => say("Could not reach the daemon.");
   }
+
+  // Input: a point on the picture as parts of it, 0..1.
+  const at = (event) => {
+    const rect = canvas.getBoundingClientRect();
+    const clamp = (value) => Math.min(1, Math.max(0, value));
+    return { x: clamp((event.clientX - rect.left) / rect.width), y: clamp((event.clientY - rect.top) / rect.height) };
+  };
+  let pointer = null;
+  let lastMove = 0;
+  let pendingMove = null;
+  canvas.addEventListener("pointerdown", (event) => {
+    if (!controlBox.checked || event.button !== 0) return;
+    canvas.focus();
+    canvas.setPointerCapture(event.pointerId);
+    pointer = event.pointerId;
+    send({ type: "touch", action: "down", ...at(event) });
+    event.preventDefault();
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (event.pointerId !== pointer) return;
+    const now = performance.now();
+    if (now - lastMove < 16) { pendingMove = at(event); return; }
+    lastMove = now;
+    pendingMove = null;
+    send({ type: "touch", action: "move", ...at(event) });
+  });
+  const lift = (action) => (event) => {
+    if (event.pointerId !== pointer) return;
+    if (pendingMove) send({ type: "touch", action: "move", ...pendingMove });
+    pendingMove = null;
+    pointer = null;
+    send({ type: "touch", action, ...at(event) });
+  };
+  canvas.addEventListener("pointerup", lift("up"));
+  canvas.addEventListener("pointercancel", lift("cancel"));
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+  canvas.addEventListener("wheel", (event) => {
+    if (!controlBox.checked) return;
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+    send({ type: "scroll", ...at(event), dx: (event.deltaX * scale) / rect.width, dy: (event.deltaY * scale) / rect.height });
+  }, { passive: false });
+  let typed = "";
+  let typeTimer = null;
+  const flushText = () => {
+    clearTimeout(typeTimer);
+    if (typed) send({ type: "text", text: typed });
+    typed = "";
+  };
+  document.addEventListener("keydown", (event) => {
+    if (!controlBox.checked || event.target === controlBox) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "Backspace" || event.key === "Enter") {
+      flushText();
+      send({ type: "key", key: event.key === "Enter" ? "enter" : "backspace" });
+    } else if (event.key.length === 1) {
+      typed += event.key;
+      clearTimeout(typeTimer);
+      typeTimer = setTimeout(flushText, 150);
+    } else return;
+    event.preventDefault();
+  });
+  document.addEventListener("paste", (event) => {
+    if (!controlBox.checked) return;
+    const pasted = event.clipboardData.getData("text");
+    if (!pasted) return;
+    flushText();
+    send({ type: "text", text: pasted.slice(0, 1000) });
+    event.preventDefault();
+  });
+  for (const button of document.querySelectorAll("button[data-key]")) {
+    button.addEventListener("click", () => { flushText(); send({ type: "key", key: button.dataset.key }); });
+  }
+  videoButton.addEventListener("click", () => send({ type: "video" }));
+
   setInterval(() => {
     const now = performance.now();
     const fps = Math.round(shown / ((now - lastTick) / 1000));
     lastTick = now;
     shown = 0;
-    if (frames) say("Live: " + label + ", " + canvas.width + "x" + canvas.height + ", " + fps + " fps");
+    const how = source === "adb" ? "video over adb" : mode === "h264" ? "video through CodeDroid" : "screenshots through CodeDroid";
+    if (frames) say("Live: " + label + ", " + canvas.width + "x" + canvas.height + ", " + fps + " fps, " + how);
   }, 1000);
   connect();
 </script>
@@ -671,27 +975,44 @@ function page(cast) {
 }
 
 const DESCRIPTION = `
-Stream the phone's screen live to a page on this computer, for the person to watch while you work: hardware H.264 video at up to 30 fps over adb, so it costs the phone no screenshots and never waits behind your calls. Tell the user the URL the reply gives.
+Stream the phone's screen live to a page on this computer, where the person can watch you work and drive the phone themselves (click to tap, drag to swipe, scroll, type, Back, Home, Recents). Tell the user the URL the reply gives.
 
-action: start (default) begins a cast, or returns the running one's URL; stop ends it; status says what runs, with viewers and frames. device names the phone as other tools do, or by its adb serial. max_fps (${LIMITS.maxFps.join("-")}, default ${DEFAULTS.maxFps}) and max_size (longest edge in px, ${LIMITS.maxSize.join("-")}, default ${DEFAULTS.maxSize}) apply to a new cast.
+action: start (default) begins a cast, or returns the running one's URL; stop ends it; status says what runs, with viewers and frames. device names the phone as other tools do, or by its adb serial. max_fps (${LIMITS.maxFps.join("-")}) and max_size (longest edge in px, ${LIMITS.maxSize.join("-")}) apply to a new cast.
 
-Needs the phone on this computer's adb (USB debugging, Wireless debugging or an emulator), like the adb tool. The first start downloads scrcpy-server (Apache-2.0, ${SCRCPY_VERSION}) once. Secure windows (banking apps) show black. A cast nobody watches for ${IDLE_MS / 60_000} minutes stops by itself. It is a view for people: keep reading the screen with get_screen.
+A phone on this computer's adb (USB debugging, Wireless debugging, an emulator) streams hardware H.264 at up to ${DEFAULTS.adb.maxFps} fps (scrcpy-server ${SCRCPY_VERSION}, Apache-2.0, downloaded once). Any other paired phone streams through CodeDroid: video at up to ${DEFAULTS.phone.maxFps} fps when the phone may capture its screen without asking (set up once over USB), else screenshots at about 3 fps; the page's Video button asks on the phone. Secure windows (banking apps) show black. A cast nobody watches for ${IDLE_MS / 60_000} minutes stops by itself. It is a view for people: keep reading the screen with get_screen.
 `.trim();
+
+/** How a running cast delivers its picture, in words. */
+function how(cast) {
+  if (cast.source === "adb") return `h264 up to ${cast.settings.maxFps} fps over adb`;
+  if (cast.mode === "h264") return `video up to ${cast.settings.maxFps} fps through CodeDroid`;
+  return "screenshots, about 3 fps, through CodeDroid";
+}
+
+/** What to tell the user about getting video, for a cast through CodeDroid on screenshots. */
+function videoHint(cast) {
+  if (cast.source !== "phone" || cast.mode === "h264") return "";
+  if (cast.video === "needs_consent") {
+    return "For video, press Video on the page and tap Start on the phone, or set the phone up once over USB (npx -y @codedroid/mcp setup) so it never asks.\n";
+  }
+  if (cast.video === "unsupported") return "This phone cannot send video.\n";
+  return "";
+}
 
 /** @param {ScreencastHub} hub */
 export function createScreencastTool(hub) {
   return {
     definition: {
       name: "screencast",
-      title: "Live view of the phone",
+      title: "Live view and control of the phone",
       description: DESCRIPTION,
       inputSchema: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["start", "stop", "status"], description: "start (default), stop, or status" },
           device: DEVICE_SCHEMA,
-          max_fps: { type: "integer", minimum: LIMITS.maxFps[0], maximum: LIMITS.maxFps[1], description: `Frame rate cap for a new cast (default ${DEFAULTS.maxFps})` },
-          max_size: { type: "integer", minimum: LIMITS.maxSize[0], maximum: LIMITS.maxSize[1], description: `Longest edge in pixels for a new cast (default ${DEFAULTS.maxSize})` },
+          max_fps: { type: "integer", minimum: LIMITS.maxFps[0], maximum: LIMITS.maxFps[1], description: `Frame rate cap for a new cast (default ${DEFAULTS.adb.maxFps} over adb, ${DEFAULTS.phone.maxFps} through CodeDroid)` },
+          max_size: { type: "integer", minimum: LIMITS.maxSize[0], maximum: LIMITS.maxSize[1], description: `Longest edge in pixels for a new cast (default ${DEFAULTS.adb.maxSize})` },
         },
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -710,8 +1031,9 @@ export function createScreencastTool(hub) {
         if (action !== "start") return failure(`action is start, stop or status, not "${action}".`);
         const cast = await hub.start(args);
         return text(
-          `${cast.reused ? "Already streaming" : "Streaming"} ${cast.label} (${cast.name}, ${cast.width}x${cast.height}, h264 up to ${cast.settings.maxFps} fps) at\n${cast.url}\n` +
-            `Open it in Chrome, Edge, Safari or Firefox on this computer. It stops after ${IDLE_MS / 60_000} minutes with nobody watching, or with action "stop".`,
+          `${cast.reused ? "Already streaming" : "Streaming"} ${cast.label} (${cast.name}, ${cast.width}x${cast.height}, ${how(cast)}) at\n${cast.url}\n` +
+            videoHint(cast) +
+            `Open it in Chrome, Edge, Safari or Firefox on this computer; clicks, drags, scrolls and typing there drive the phone. It stops after ${IDLE_MS / 60_000} minutes with nobody watching, or with action "stop".`,
         );
       } catch (e) {
         return failure(e.message);

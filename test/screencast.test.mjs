@@ -2,7 +2,10 @@
  * The screencast (screencast.js) against a fake adb and a fake scrcpy-server: the phone is named
  * as other tools name it or by its adb serial, the server is pushed, forwarded to and run, its
  * stream reaches the page's WebSocket as it is, a viewer joining late gets what it needs to decode
- * first, the tool's three actions, what the page refuses, and that stopping cleans up.
+ * first, the page's input reaches the control socket unless the phone's lease says no, the tool's
+ * three actions, what the page refuses, and that stopping cleans up. Then a phone off adb, through
+ * a fake CodeDroid (relay-cast.js): screenshots, then video, acknowledged; input as gestures; an
+ * older CodeDroid; the phone ending the cast.
  *
  * Run: node test/screencast.test.mjs
  */
@@ -10,37 +13,54 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 import net from "node:net";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import WebSocket from "ws";
-import { ScreencastHub, createScreencastTool, parseDevicesLong } from "../src/screencast.js";
-import { CODEC_H264, framePacket, sessionPacket } from "../src/scrcpy-stream.js";
+import { scrollGesture, thinPoints } from "../src/relay-cast.js";
+import { ScreencastHub, createScreencastTool, pageInput, parseDevicesLong, textMessages } from "../src/screencast.js";
+import { CODEC_H264, framePacket, keyMessage, sessionPacket, touchMessage } from "../src/scrcpy-stream.js";
 
 // ---------------------------------------------------------------- a fake phone with scrcpy-server
 
 const CONFIG = Buffer.from("0000000167 42c01e 0000000168ce3c80".replace(/ /g, ""), "hex");
 const KEY = Buffer.concat([Buffer.from("0000000165b8", "hex"), Buffer.alloc(200, 1)]);
 const DELTA = Buffer.concat([Buffer.from("0000000161e0", "hex"), Buffer.alloc(20, 2)]);
+const JPEG = Buffer.from("ffd8ffe000104a464946", "hex");
 const kind = (buffer) => {
   const high = buffer.readUInt32BE(0);
   return high & 0x80000000 ? "session" : high & 0x40000000 ? "config" : high & 0x20000000 ? "key" : "delta";
 };
 
-/** scrcpy-server's socket: listens once the "process" runs; writes the handshake and the first frames, then what the test says. */
+/**
+ * scrcpy-server's socket with control on: the first connection (video) gets the dummy byte; once
+ * the second (control) connects, the video one gets the handshake and the first frames, then what
+ * the test says. What arrives on the control socket is kept.
+ */
 class FakeServer {
   constructor() {
     this.listening = null;
     this.sockets = [];
     this.pts = 1_000_000;
+    this.control = Buffer.alloc(0);
   }
 
   async listen() {
     this.listening = net.createServer((socket) => {
+      if (this.sockets.length) {
+        socket.on("data", (chunk) => (this.control = Buffer.concat([this.control, chunk])));
+        const video = this.sockets[0];
+        const name = Buffer.alloc(64);
+        name.write("sdk_gphone64_arm64");
+        const codec = Buffer.alloc(4);
+        codec.writeUInt32BE(CODEC_H264);
+        video.write(Buffer.concat([name, codec, sessionPacket({ width: 576, height: 1280 }), framePacket({ config: true, keyFrame: false, pts: 0, data: CONFIG })]));
+        video.write(this.frame(true));
+        this.sockets.push(socket);
+        return;
+      }
       this.sockets.push(socket);
-      const name = Buffer.alloc(64);
-      name.write("sdk_gphone64_arm64");
-      const codec = Buffer.alloc(4);
-      codec.writeUInt32BE(CODEC_H264);
-      socket.write(Buffer.concat([Buffer.from([0]), name, codec, sessionPacket({ width: 576, height: 1280 }), framePacket({ config: true, keyFrame: false, pts: 0, data: CONFIG })]));
-      socket.write(this.frame(true));
+      socket.write(Buffer.from([0]));
     });
     await new Promise((resolve) => this.listening.listen(0, "127.0.0.1", resolve));
     return this.listening.address().port;
@@ -102,7 +122,16 @@ const pairings = [
   { server: "https://s", host_id: "h1", token: "t1", device: { id: "dev-pixel", model: "Pixel 9" } },
   { server: "https://s", host_id: "h2", token: "t2", device: { id: "dev-s24", model: "Samsung SM-S921U" } },
 ];
-const phones = { sync: () => pairings.map((pairing) => ({ pairing })) };
+/** What the Samsung's CodeDroid says of its lease (device_info), for the page's input over adb. */
+let samsungInfo = { status: "available", lease: null, task_running: null };
+const deviceInfoCalls = [];
+const samsungLink = {
+  request: async (request) => {
+    deviceInfoCalls.push(request.params.name);
+    return { content: [{ type: "text", text: JSON.stringify(samsungInfo) }] };
+  },
+};
+const phones = { sync: () => pairings.map((pairing) => ({ pairing, manager: { current: pairing.device.id === "dev-s24" ? samsungLink : null } })) };
 
 const hub = new ScreencastHub({ phones, adb, spawnShell, serverJar: async () => "/fake/scrcpy-server", idleMs: 300 });
 const server = http.createServer((req, res) => {
@@ -140,12 +169,25 @@ try {
   ]);
 
   // Naming the phone: an adb serial outright; a pairing, by its model on adb; two paired and none named.
-  assert.deepEqual(await hub.serialFor("emulator-5554"), { serial: "emulator-5554", pairing: null, label: "sdk_gphone64_arm64" });
-  assert.equal((await hub.serialFor("samsung")).serial, "R5CT1", "a pairing found by the model adb lists");
-  await assert.rejects(hub.serialFor(), /2 phones are paired; say which with device/);
-  await assert.rejects(hub.serialFor("pixel"), /Pixel 9 \(dev-pixel\) is not on this computer's adb \(on adb: emulator-5554 \(sdk_gphone64_arm64\), R5CT1 \(SM_S921U\)\)/);
-  await assert.rejects(hub.serialFor("nope"), /No paired phone is "nope"\..* On adb: emulator-5554 \(sdk_gphone64_arm64\), R5CT1 \(SM_S921U\)\./);
-  assert.equal((await hub.serialFor("gphone64")).serial, "emulator-5554", "an unpaired device on adb, by its model");
+  assert.deepEqual(await hub.targetFor("emulator-5554"), { kind: "adb", key: "emulator-5554", serial: "emulator-5554", pairing: null, label: "sdk_gphone64_arm64" });
+  assert.equal((await hub.targetFor("samsung")).serial, "R5CT1", "a pairing found by the model adb lists");
+  await assert.rejects(hub.targetFor(), /2 phones are paired; say which with device/);
+  await assert.rejects(hub.targetFor("pixel"), /Pixel 9 \(dev-pixel\) is not on this computer's adb \(on adb: emulator-5554 \(sdk_gphone64_arm64\), R5CT1 \(SM_S921U\)\)/);
+  await assert.rejects(hub.targetFor("nope"), /No paired phone is "nope"\..* On adb: emulator-5554 \(sdk_gphone64_arm64\), R5CT1 \(SM_S921U\)\./);
+  assert.equal((await hub.targetFor("gphone64")).serial, "emulator-5554", "an unpaired device on adb, by its model");
+
+  // What the page may send: checked, or dropped.
+  assert.deepEqual(pageInput({ type: "touch", action: "down", x: 0.5, y: 1 }), { type: "touch", action: "down", x: 0.5, y: 1 });
+  assert.equal(pageInput({ type: "touch", action: "down", x: 1.5, y: 0 }), null, "off the picture");
+  assert.equal(pageInput({ type: "touch", action: "poke", x: 0, y: 0 }), null);
+  assert.equal(pageInput({ type: "key", key: "power" }), null, "only back, home, recents, enter, backspace");
+  assert.equal(pageInput({ type: "text", text: "" }), null);
+  assert.equal(pageInput({ type: "text", text: "x".repeat(1001) }), null);
+  assert.equal(pageInput({ type: "scroll", x: 0.5, y: 0.5, dx: 0, dy: Infinity }), null);
+  assert.equal(pageInput("tap"), null);
+  // Text over adb: printable ASCII typed in pieces of at most 300 bytes, anything else pasted.
+  assert.deepEqual(textMessages("a".repeat(301)).map((m) => [m[0], m.readUInt32BE(1)]), [[1, 300], [1, 1]]);
+  assert.equal(textMessages("héllo")[0][0], 9, "pasted through the clipboard");
 
   // Nothing runs yet.
   assert.equal((await tool.handler({ action: "status" })).content[0].text, "No screencast is running.");
@@ -157,7 +199,7 @@ try {
   // Start: push, forward, run, and the first frame before the reply.
   const started = await tool.handler({ device: "emulator-5554", max_fps: 15, max_size: 720 });
   assert.equal(started.isError, undefined, started.content[0].text);
-  assert.match(started.content[0].text, /^Streaming sdk_gphone64_arm64 \(sdk_gphone64_arm64, 576x1280, h264 up to 15 fps\) at\nhttp:\/\/127\.0\.0\.1:\d+\/cast\/[0-9a-f]{32}\/\n/);
+  assert.match(started.content[0].text, /^Streaming sdk_gphone64_arm64 \(sdk_gphone64_arm64, 576x1280, h264 up to 15 fps over adb\) at\nhttp:\/\/127\.0\.0\.1:\d+\/cast\/[0-9a-f]{32}\/\n/);
   const url = /https?:\/\/\S+/.exec(started.content[0].text)[0];
   assert.deepEqual(
     adbCalls.filter((c) => c.serial === "emulator-5554").map((c) => c.args.slice(0, 2)),
@@ -167,7 +209,7 @@ try {
   assert.match(adbCalls.find((c) => c.args[0] === "forward").args[2], /^localabstract:scrcpy_[0-7][0-9a-f]{7}$/, "a 31-bit scid");
   assert.equal(children.length, 1);
   assert.equal(children[0].serial, "emulator-5554");
-  assert.match(children[0].command, /app_process \/ com\.genymobile\.scrcpy\.Server 5\.0\.1 .*max_size=720 max_fps=15 /);
+  assert.match(children[0].command, /app_process \/ com\.genymobile\.scrcpy\.Server 5\.0\.1 .*control=true clipboard_autosync=false .*max_size=720 max_fps=15 /);
 
   // Starting again is the same cast.
   const again = await tool.handler({ device: "sdk_gphone64_arm64" });
@@ -178,7 +220,10 @@ try {
   // The page.
   const page = await fetch(url);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /VideoDecoder/);
+  const html = await page.text();
+  assert.match(html, /VideoDecoder/);
+  assert.match(html, /createImageBitmap/, "it shows screenshots too");
+  assert.match(html, /pointerdown/, "and takes input");
   assert.equal((await fetch(`http://127.0.0.1:${port}/cast/${"0".repeat(32)}/`)).status, 404, "a wrong token");
   assert.equal((await fetch(url, { headers: { Origin: "https://evil.example" } })).status, 403, "a cross-origin page");
   assert.equal((await fetch(`${url}ws`)).status, 426, "the socket path over plain HTTP");
@@ -207,6 +252,24 @@ try {
   const late = open(url);
   const lateFirst = packetsOf(late, 5);
   assert.deepEqual(await lateFirst, ["session", "config", "key", "delta", "delta"]);
+
+  // The page's input: a tap, a key and text reach the control socket in order, in video pixels.
+  // An emulator has no CodeDroid link, so no lease to ask about.
+  late.send(JSON.stringify({ type: "touch", action: "down", x: 0.5, y: 0.25 }));
+  late.send(JSON.stringify({ type: "touch", action: "up", x: 0.5, y: 0.25 }));
+  late.send(JSON.stringify({ type: "key", key: "back" }));
+  late.send(JSON.stringify({ type: "text", text: "hi" }));
+  late.send("not json");
+  late.send(JSON.stringify({ type: "key", key: "power" }));
+  const expected = Buffer.concat([
+    touchMessage({ action: 0, x: 288, y: 320, width: 576, height: 1280 }),
+    touchMessage({ action: 1, x: 288, y: 320, width: 576, height: 1280 }),
+    keyMessage(0, 4),
+    keyMessage(1, 4),
+    ...textMessages("hi"),
+  ]);
+  for (let i = 0; i < 50 && fake.control.length < expected.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(fake.control, expected, "a tap, Back and the text, and nothing for what was malformed");
   // A new key frame starts the group over: the next late viewer gets only it.
   fake.send(fake.frame(true));
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -243,6 +306,40 @@ try {
   children[2].emit("exit", 1);
   assert.equal((await gone).code, 1001);
   assert.equal(hub.status().length, 0);
+
+  // Over adb the phone's lease still decides: another computer's agent holds the Samsung.
+  const leased = await tool.handler({ device: "samsung" });
+  assert.equal(leased.isError, undefined, leased.content[0].text);
+  const leasedServer = servers.get("R5CT1");
+  const leasedViewer = open(/https?:\/\/\S+/.exec(leased.content[0].text)[0]);
+  await new Promise((resolve) => leasedViewer.once("open", resolve));
+  const noticeOf = (ws) =>
+    new Promise((resolve) => {
+      const listen = (data, isBinary) => {
+        if (isBinary) return;
+        const message = JSON.parse(data);
+        if (message.type !== "notice") return;
+        ws.off("message", listen);
+        resolve(message.message);
+      };
+      ws.on("message", listen);
+    });
+  samsungInfo = { status: "in_use", task_running: null, lease: { holder: "Codex on laptop-2", yours: false, same_computer: false, purpose: "checkout test", frees_in_s: 240 } };
+  const refusedNotice = noticeOf(leasedViewer);
+  leasedViewer.send(JSON.stringify({ type: "touch", action: "down", x: 0.1, y: 0.1 }));
+  leasedViewer.send(JSON.stringify({ type: "touch", action: "move", x: 0.2, y: 0.2 }));
+  leasedViewer.send(JSON.stringify({ type: "touch", action: "up", x: 0.2, y: 0.2 }));
+  assert.equal(await refusedNotice, 'Codex on laptop-2 is using this phone for "checkout test"; it is free in 240 s at most.');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(leasedServer.control.length, 0, "nothing of the refused gesture reaches the phone");
+  assert.deepEqual(deviceInfoCalls, ["device_info"], "asked once for the whole gesture");
+  // This computer's own agent holding it does not stop the person at this computer.
+  samsungInfo = { status: "in_use", task_running: null, lease: { holder: "Claude Code on this laptop", yours: false, same_computer: true, frees_in_s: 200 } };
+  await new Promise((resolve) => setTimeout(resolve, 2_050));
+  leasedViewer.send(JSON.stringify({ type: "key", key: "home" }));
+  for (let i = 0; i < 50 && leasedServer.control.length < 28; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(leasedServer.control, Buffer.concat([keyMessage(0, 3), keyMessage(1, 3)]));
+  await tool.handler({ action: "stop", device: "samsung" });
 
   // Two starts at once for one phone: one server, one cast, the same URL.
   const before = children.length;
@@ -301,9 +398,165 @@ try {
   assert.match(failed.content[0].text, /scrcpy-server on emulator-5554 exited \(1\)\.\nscrcpy-server said:\n\[server\] ERROR: Exception on thread/);
   await silent.close();
 
+  await relayCasts();
   console.log("screencast.test.mjs: ALL PASS");
 } finally {
   await hub.close();
   for (const fake of allServers) await fake.close();
   await new Promise((resolve) => server.close(resolve));
+}
+
+// ---------------------------------------------------------------- a phone off adb, through CodeDroid
+
+/**
+ * CodeDroid's side of a cast's own link: the hidden cast tools, the frames as notifications, the
+ * acknowledgements kept. [tools] false: a CodeDroid from before casts.
+ */
+function fakeCodeDroid({ tools = true } = {}) {
+  const phone = { calls: [], acks: [], server: null };
+  const server = new Server({ name: "codedroid", version: "test" }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args } = request.params;
+    phone.calls.push({ name, args });
+    const answer = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
+    if (!tools) return { ...answer({ error: "bad_args", message: `No tool named ${name}`, hint: "Call one from tools/list." }), isError: true };
+    if (name === "cast_start") {
+      // The first frame can beat the answer.
+      setTimeout(() => phone.say({ seq: 1, type: "session", mode: "frames", width: 540, height: 1200 }), 0);
+      setTimeout(() => phone.say({ seq: 2, type: "jpeg", data: JPEG.toString("base64") }), 5);
+      return answer({ cast: "c1", mode: "frames", video: "needs_consent", width: 540, height: 1200 });
+    }
+    if (name === "cast_input" && args.type === "key" && args.key === "recents") {
+      return { ...answer({ error: "locked", message: "The device is locked.", hint: "Ask the user to unlock the device." }), isError: true };
+    }
+    if (name === "cast_video") return answer({ video: "asking" });
+    return answer({});
+  });
+  server.fallbackNotificationHandler = async (notification) => {
+    if (notification.method === "notifications/codedroid/cast_ack") phone.acks.push(notification.params);
+  };
+  phone.server = server;
+  phone.say = (params) => server.notification({ method: "notifications/codedroid/cast", params: { cast: "c1", ...params } }).catch(() => {});
+  phone.open = async () => {
+    const [bridgeSide, phoneSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(phoneSide);
+    phone.closed = new Promise((resolve) => (phoneSide.onclose = resolve));
+    return bridgeSide;
+  };
+  return phone;
+}
+
+async function waitFor(check, what) {
+  for (let i = 0; i < 100; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+async function relayCasts() {
+  // A scroll becomes a swipe against it, kept on the picture; a long drag is thinned, ends kept.
+  assert.deepEqual(scrollGesture({ x: 0.5, y: 0.9, dx: 0, dy: 0.3 }), [[0.5, 0.9, 0], [0.5, 0.6, 250]]);
+  assert.deepEqual(scrollGesture({ x: 0.5, y: 0.1, dx: 0, dy: 0.3 }), [[0.5, 0.32, 0], [0.5, 0.02, 250]], "room for the whole swipe");
+  const long = Array.from({ length: 450 }, (_, i) => [i / 450, 0.5, i]);
+  const thin = thinPoints(long);
+  assert.equal(thin.length, 200);
+  assert.deepEqual([thin[0], thin[199]], [long[0], long[449]]);
+
+  let phone = fakeCodeDroid();
+  const relayHub = new ScreencastHub({ phones, adb: null, openPhone: () => phone.open(), idleMs: 60_000 });
+  relayHub.baseUrl = hub.baseUrl;
+  const relayTool = createScreencastTool(relayHub);
+  // The hub serves its own pages: route this one's through the test server too.
+  const serve = server.listeners("request")[0];
+  const upgrade = server.listeners("upgrade")[0];
+  server.removeAllListeners("request").removeAllListeners("upgrade");
+  server.on("request", (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    if (!relayHub.handleRequest(req, res, url)) serve(req, res);
+  });
+  server.on("upgrade", (req, socket, head) => {
+    if (!relayHub.handleUpgrade(req, socket, head)) upgrade(req, socket, head);
+  });
+  try {
+    // Without adb the phone goes through CodeDroid: screenshots, as it cannot capture video unasked.
+    const started = await relayTool.handler({ device: "pixel" });
+    assert.equal(started.isError, undefined, started.content[0].text);
+    assert.match(started.content[0].text, /^Streaming Pixel 9 \(dev-pixel\) \(Pixel 9, 540x1200, screenshots, about 3 fps, through CodeDroid\) at\nhttp\S+\nFor video, press Video on the page and tap Start on the phone/);
+    assert.deepEqual(phone.calls[0], { name: "cast_start", args: { mode: "auto", max_size: 1280, max_fps: 15, bit_rate: 2_000_000, quality: 70 } });
+    await waitFor(() => phone.acks.some((a) => a.seq === 2), "the frames acknowledged");
+    assert.deepEqual(phone.acks.at(-1), { cast: "c1", seq: 2 });
+
+    // A viewer: the mode, the size and the last picture, asking the phone for a fresh one.
+    const url = /https?:\/\/\S+/.exec(started.content[0].text)[0];
+    const viewer = open(url);
+    const said = [];
+    const binary = [];
+    viewer.on("message", (data, isBinary) => (isBinary ? binary.push(Buffer.from(data)) : said.push(JSON.parse(data))));
+    await waitFor(() => binary.length === 2, "the replay");
+    assert.equal(said[0].type, "hello");
+    assert.equal(said[0].source, "phone");
+    assert.deepEqual(said[1], { type: "mode", mode: "jpeg" });
+    assert.equal(kind(binary[0]), "session");
+    assert.deepEqual(binary[1], JPEG);
+    await waitFor(() => phone.calls.some((c) => c.name === "cast_sync"), "a refresh for the new viewer");
+
+    // Input: a drag goes as one gesture when it lifts; keys and text as they are; a refusal is said.
+    viewer.send(JSON.stringify({ type: "touch", action: "down", x: 0.5, y: 0.8 }));
+    viewer.send(JSON.stringify({ type: "touch", action: "move", x: 0.5, y: 0.6 }));
+    viewer.send(JSON.stringify({ type: "touch", action: "move", x: 0.5, y: 0.6001 }));
+    viewer.send(JSON.stringify({ type: "touch", action: "up", x: 0.5, y: 0.4 }));
+    viewer.send(JSON.stringify({ type: "text", text: "hello" }));
+    viewer.send(JSON.stringify({ type: "key", key: "recents" }));
+    await waitFor(() => said.some((m) => m.type === "notice"), "the refusal");
+    const inputs = phone.calls.filter((c) => c.name === "cast_input").map((c) => c.args);
+    assert.equal(inputs[0].type, "gesture");
+    assert.deepEqual(inputs[0].points.map(([x, y]) => [x, y]), [[0.5, 0.8], [0.5, 0.6], [0.5, 0.4]], "the tiny move is skipped");
+    assert.ok(inputs[0].points.every(([, , t], i, all) => i === 0 || t >= all[i - 1][2]), "times only grow");
+    assert.deepEqual(inputs.slice(1), [{ type: "text", text: "hello" }, { type: "key", key: "recents" }]);
+    assert.equal(said.find((m) => m.type === "notice").message, "The device is locked. Ask the user to unlock the device.");
+
+    // Video: asked on the phone; once accepted the phone switches, and the page follows.
+    viewer.send(JSON.stringify({ type: "video" }));
+    await waitFor(() => said.filter((m) => m.type === "notice").length === 2, "the video notice");
+    assert.match(said.filter((m) => m.type === "notice")[1].message, /tap Start there/);
+    phone.say({ seq: 3, type: "session", mode: "video", width: 576, height: 1280 });
+    phone.say({ seq: 4, type: "video", config: true, key: false, pts: 0, data: CONFIG.toString("base64") });
+    phone.say({ seq: 5, type: "video", config: false, key: true, pts: 66_000, data: KEY.toString("base64") });
+    phone.say({ seq: 6, type: "status", message: "The screen shows a secure window" });
+    await waitFor(() => binary.length === 5, "the video");
+    assert.deepEqual(said.find((m) => m.type === "mode" && m.mode === "h264"), { type: "mode", mode: "h264" });
+    assert.deepEqual(binary.slice(2).map(kind), ["session", "config", "key"]);
+    await waitFor(() => said.some((m) => m.message === "The screen shows a secure window"), "the status");
+    await waitFor(() => phone.acks.at(-1).seq === 6, "every frame acknowledged");
+    const running = relayHub.status()[0];
+    assert.equal(running.source, "phone");
+    assert.equal(running.mode, "h264");
+    assert.equal(running.video, "ready");
+
+    // The phone ends it (Stop there): the page is told, the link closes.
+    const ended = closed(viewer);
+    phone.say({ type: "ended", reason: "Stopped on the phone." });
+    assert.equal((await ended).code, 1001);
+    await phone.closed;
+    assert.equal(relayHub.status().length, 0);
+
+    // A CodeDroid from before casts: told to update, or to use adb.
+    phone = fakeCodeDroid({ tools: false });
+    const old = await relayTool.handler({ device: "pixel" });
+    assert.equal(old.isError, true);
+    assert.match(old.content[0].text, /CodeDroid on Pixel 9 \(dev-pixel\) is older than screencasts through CodeDroid: update it on the phone, or connect the phone to this computer's adb/);
+    assert.equal(relayHub.status().length, 0);
+
+    // Stopping from this side stops the phone's cast and closes its link.
+    phone = fakeCodeDroid();
+    const again = await relayTool.handler({ device: "pixel" });
+    assert.equal(again.isError, undefined, again.content[0].text);
+    await relayTool.handler({ action: "stop", device: "pixel" });
+    await phone.closed;
+    assert.ok(phone.calls.some((c) => c.name === "cast_stop"));
+  } finally {
+    await relayHub.close();
+  }
 }

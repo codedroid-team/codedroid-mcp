@@ -12,10 +12,15 @@ import {
   SCRCPY_VERSION,
   ScrcpyStreamParser,
   avcCodecString,
+  clipboardMessage,
   framePacket,
+  keyMessage,
+  scrollMessage,
   serverCommand,
   sessionPacket,
   socketName,
+  textMessage,
+  touchMessage,
 } from "../src/scrcpy-stream.js";
 
 /** The server's bytes: the dummy, the name, the codec, then packets as Streamer.java writes them. */
@@ -89,5 +94,25 @@ for (const option of ["scid=0a1b2c3d", "tunnel_forward=true", "video=true", "aud
 assert.equal(socketName("0a1b2c3d"), "scrcpy_0a1b2c3d");
 assert.equal(SCRCPY_VERSION, "5.0.1");
 assert.match(SCRCPY_SERVER_SHA256, /^[0-9a-f]{64}$/);
+
+// Control messages, byte for byte as ControlMessageReader (5.0.1) reads them.
+assert.match(serverCommand({ scid: "1234abcd", maxSize: 1280, maxFps: 30, bitRate: 4_000_000, control: true }), / control=true clipboard_autosync=false cleanup=true /);
+assert.match(serverCommand({ scid: "1234abcd", maxSize: 1280, maxFps: 30, bitRate: 4_000_000 }), / control=false cleanup=true /);
+assert.equal(keyMessage(0, 4).toString("hex"), "00" + "00" + "00000004" + "00000000" + "00000000", "type, action, keycode, repeat, meta");
+assert.equal(textMessage("hi").toString("hex"), "01" + "00000002" + "6869");
+assert.throws(() => textMessage("x".repeat(301)), /at most 300 bytes/);
+assert.equal(clipboardMessage("é").toString("hex"), "09" + "0000000000000000" + "01" + "00000002" + "c3a9", "type, sequence, paste, length, UTF-8");
+const touch = touchMessage({ action: 0, x: 288.4, y: 320, width: 576, height: 1280 });
+assert.equal(touch.length, 32);
+assert.equal(
+  touch.toString("hex"),
+  "02" + "00" + "fffffffffffffffe" + "00000120" + "00000140" + "0240" + "0500" + "ffff" + "00000000" + "00000000",
+  "type, action, the generic finger, x, y, the video's size, full pressure, no buttons",
+);
+assert.equal(touchMessage({ action: 1, x: 0, y: 0, width: 576, height: 1280 }).readUInt16BE(22), 0, "no pressure once lifted");
+const scroll = scrollMessage({ x: 10, y: 20, width: 576, height: 1280, h: 0, v: -1 });
+assert.equal(scroll.length, 21);
+assert.equal(scroll.toString("hex"), "03" + "0000000a" + "00000014" + "0240" + "0500" + "0000" + "f800" + "00000000", "v -1 notch is -1/16 in i16 fixed point");
+assert.equal(scrollMessage({ x: 0, y: 0, width: 1, height: 1, h: 99, v: -99 }).readInt16BE(13), 0x7fff, "clamped to 16 notches");
 
 console.log("scrcpy-stream.test.mjs: ALL PASS");
