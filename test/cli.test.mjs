@@ -8,7 +8,7 @@
  * Run: node test/cli.test.mjs
  */
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startDaemon } from "../src/daemon.js";
+import { daemonProof } from "../src/daemon-proof.js";
 import { daemonTokenPath, ensureDaemonToken } from "../src/host.js";
 import { VERSION } from "../src/version.js";
 
@@ -30,6 +31,12 @@ function sandbox(name) {
   const env = { ...process.env, HOME: home, TMPDIR: path.join(home, "tmp"), ADB: path.join(home, "no-adb") };
   for (const key of ["XDG_RUNTIME_DIR", "CODEDROID_MCP_ADB", "CODEDROID_MCP_PORT"]) delete env[key];
   return { home, env };
+}
+
+/** A fake daemon's /health on [port], answering [req]'s challenge as one holding [token] would; no proof without a token. */
+function healthOf(req, port, token, fields) {
+  const challenge = new URL(req.url, "http://127.0.0.1").searchParams.get("challenge");
+  return JSON.stringify({ service: "codedroid-mcp-daemon", ...fields, ...(token && challenge ? { proof: daemonProof(token, port, challenge) } : {}) });
 }
 
 function cli(args, env, cwd) {
@@ -117,36 +124,78 @@ try {
     }
   }
 
-  // ── A daemon from before per-client adb is replaced, not used ───────
-  {
-    const { home, env } = sandbox("older-daemon");
+  // ── Whatever answers on the port as a daemon but cannot prove it holds this user's token ─
+  // (another user's on a shared computer, or a daemon from before proofs) is sent no token at all.
+  // The squatter answers with a proof made with some other token; the older daemon with none.
+  for (const [name, fields, theirs] of [
+    ["squatter", { version: "99.0.0", pid: 1, authentication: "bearer-v1", adbToolEnabled: true, adbPerClient: true }, "not-the-token"],
+    ["older-daemon", { version: "0.1.3", authentication: "bearer-v1", adbToolEnabled: false }, null],
+  ]) {
+    const { home, env } = sandbox(name);
     const token = ensureDaemonToken({ home });
     const port = await freePort();
-    let shutdowns = 0;
-    const older = http.createServer((req, res) => {
+    const seen = [];
+    const squatter = http.createServer((req, res) => {
+      seen.push({ path: req.url, authorization: req.headers.authorization });
       res.setHeader("Content-Type", "application/json");
-      if (req.url === "/health") {
-        res.end(JSON.stringify({ service: "codedroid-mcp-daemon", version: "0.1.3", authentication: "bearer-v1", adbToolEnabled: false }));
-      } else if (req.url === "/shutdown" && req.headers.authorization === `Bearer ${token}`) {
-        shutdowns++;
-        res.end("{}");
-        setImmediate(() => {
-          older.close();
-          older.closeAllConnections();
-        });
-      } else {
-        res.writeHead(401);
+      // A wrong proof, or none: it does not hold the token.
+      if (req.url.startsWith("/health")) res.end(healthOf(req, port, theirs, fields));
+      else {
+        res.writeHead(200);
         res.end("{}");
       }
     });
-    await new Promise((resolve) => older.listen(port, "127.0.0.1", resolve));
+    await new Promise((resolve) => squatter.listen(port, "127.0.0.1", resolve));
+    try {
+      const call = await cli([`--port=${port}`, "call", "codedroid_status"], env);
+      assert.notEqual(call.code, 0);
+      assert.match(call.stderr, /cannot prove it holds the token/);
+      assert.match(call.stderr, /--port=<n>/);
+      // One that gives no proof at all is from before proofs; one that gives a wrong one is not.
+      assert.equal(/needs an authentication upgrade/.test(call.stderr), theirs === null, call.stderr);
+      const stop = await cli([`--port=${port}`, "stop"], env);
+      assert.notEqual(stop.code, 0, "an unproven daemon is not claimed stopped");
+      assert.match(stop.stderr, /cannot prove it holds the token/);
+      assert.ok(seen.every((r) => r.path.startsWith("/health")), `only /health was asked: ${JSON.stringify(seen)}`);
+      assert.ok(seen.every((r) => !String(r.authorization ?? "").includes(token)), "the token never reached it");
+    } finally {
+      await new Promise((resolve) => squatter.close(resolve));
+    }
+  }
+
+  // ── This user's own daemon from before proofs: ps shows it, a signal ends it, it gets no token ─
+  if (process.platform !== "win32") {
+    const { home, env } = sandbox("own-older");
+    const token = ensureDaemonToken({ home });
+    const port = await freePort();
+    // A real process whose arguments read as a CodeDroid daemon on this port, as a 0.1.29 one's do.
+    const dir = path.join(home, "codedroid-0.1.29", "src");
+    fs.mkdirSync(dir, { recursive: true });
+    const seen = path.join(home, "seen.txt");
+    fs.writeFileSync(path.join(dir, "index.js"), `
+      const http = require("http"); const fs = require("fs");
+      const server = http.createServer((req, res) => {
+        fs.appendFileSync(${JSON.stringify(seen)}, req.url + " " + (req.headers.authorization ?? "-") + "\\n");
+        res.setHeader("Content-Type", "application/json");
+        if (req.url.startsWith("/health")) res.end(JSON.stringify({ service: "codedroid-mcp-daemon", version: "0.1.29", pid: process.pid, authentication: "bearer-v1", adbToolEnabled: true, adbPerClient: true }));
+        else { res.writeHead(401); res.end("{}"); }
+      });
+      server.listen(${port}, "127.0.0.1", () => console.log("up"));
+      process.on("SIGTERM", () => { fs.appendFileSync(${JSON.stringify(seen)}, "SIGTERM\\n"); process.exit(0); });
+    `);
+    const older = spawn(process.execPath, [path.join(dir, "index.js"), "daemon", `--port=${port}`], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise((resolve) => older.stdout.once("data", resolve));
+    const exited = new Promise((resolve) => older.once("exit", resolve));
     const result = await cli([`--port=${port}`, "call", "codedroid_status"], env);
     const running = await health(port);
     started.push(running?.pid);
     assert.equal(result.code, 0, result.stderr);
-    assert.equal(shutdowns, 1);
-    assert.match(result.stderr, /Replacing the older daemon \(v0\.1\.3\)/);
-    assert.equal(running?.adbPerClient, true);
+    assert.match(result.stderr, /Replacing the older daemon \(v0\.1\.29\)/);
+    await exited;
+    const lines = fs.readFileSync(seen, "utf8").trim().split("\n");
+    assert.ok(lines.includes("SIGTERM"), "ended with a signal");
+    assert.ok(lines.every((l) => !l.includes(token)), `the older daemon was sent no token: ${lines.join(" | ")}`);
+    assert.equal(running?.version, VERSION, "and the new one took its place");
     await cli([`--port=${port}`, "stop"], env);
   }
 
@@ -158,8 +207,8 @@ try {
     let shutdowns = 0;
     const older = http.createServer((req, res) => {
       res.setHeader("Content-Type", "application/json");
-      if (req.url === "/health") {
-        res.end(JSON.stringify({ service: "codedroid-mcp-daemon", version: "0.0.9", pid: 1, authentication: "bearer-v1", adbToolEnabled, adbPerClient: true }));
+      if (req.url.startsWith("/health")) {
+        res.end(healthOf(req, port, token, { version: "0.0.9", pid: 1, authentication: "bearer-v1", adbToolEnabled, adbPerClient: true }));
       } else if (req.url === "/shutdown" && req.headers.authorization === `Bearer ${token}`) {
         shutdowns++;
         res.end("{}");
@@ -187,13 +236,13 @@ try {
   // ── A daemon ahead of this client is used, not replaced: clients must not take turns ─
   {
     const { home, env } = sandbox("ahead");
-    ensureDaemonToken({ home });
+    const token = ensureDaemonToken({ home });
     const port = await freePort();
     let shutdowns = 0;
     const newer = http.createServer((req, res) => {
       res.setHeader("Content-Type", "application/json");
-      if (req.url === "/health") {
-        res.end(JSON.stringify({ service: "codedroid-mcp-daemon", version: "99.0.0", authentication: "bearer-v1", adbToolEnabled: true, adbPerClient: true }));
+      if (req.url.startsWith("/health")) {
+        res.end(healthOf(req, port, token, { version: "99.0.0", authentication: "bearer-v1", adbToolEnabled: true, adbPerClient: true }));
       } else {
         if (req.url === "/shutdown") shutdowns++;
         res.writeHead(404);
@@ -208,20 +257,23 @@ try {
     assert.doesNotMatch(result.stderr, /Replacing the older daemon/);
   }
 
-  // ── An older daemon that refuses to stop is left running, and said so ─
+  // ── An older daemon that proves itself but refuses to stop is left running, and said so ─
   {
-    const { env } = sandbox("older-refuses");
+    const { home, env } = sandbox("older-refuses");
+    const token = ensureDaemonToken({ home });
+    let port;
     const older = http.createServer((req, res) => {
       res.setHeader("Content-Type", "application/json");
-      if (req.url === "/health") res.end(JSON.stringify({ service: "codedroid-mcp-daemon", version: "0.1.3", authentication: "bearer-v1", adbToolEnabled: false }));
+      if (req.url.startsWith("/health")) res.end(healthOf(req, port, token, { version: "0.1.3", authentication: "bearer-v1", adbToolEnabled: false }));
       else {
         res.writeHead(401);
         res.end("{}");
       }
     });
     await new Promise((resolve) => older.listen(0, "127.0.0.1", resolve));
+    port = older.address().port;
     try {
-      const result = await cli([`--port=${older.address().port}`, "call", "codedroid_status"], env);
+      const result = await cli([`--port=${port}`, "call", "codedroid_status"], env);
       assert.match(result.stderr, /refused to stop/);
     } finally {
       await new Promise((resolve) => older.close(resolve));
@@ -236,7 +288,7 @@ try {
     const legacy = http.createServer((req, res) => {
       requests.push({ path: req.url, authorization: req.headers.authorization });
       res.setHeader("Content-Type", "application/json");
-      if (req.url === "/health") {
+      if (req.url.startsWith("/health")) {
         res.end(JSON.stringify({ service: "codedroid-mcp-daemon", version: "0.1.2", adbToolEnabled: true }));
       } else if (req.url === "/shutdown" && req.method === "POST") {
         if (token && req.headers.authorization !== `Bearer ${token}`) {
@@ -261,7 +313,7 @@ try {
       const connect = await cli([`--port=${port}`, "call", "codedroid_status"], env);
       assert.notEqual(connect.code, 0);
       assert.match(connect.stderr, /needs an authentication upgrade/);
-      assert.ok(connect.stderr.includes(`stop --port=${port}`));
+      assert.match(connect.stderr, /end what listens there \(lsof -nP -iTCP:/);
       const daemon = await cli(["daemon", `--port=${port}`], env);
       assert.notEqual(daemon.code, 0);
       assert.match(daemon.stderr, /needs an authentication upgrade/);
@@ -272,13 +324,15 @@ try {
         fs.writeFileSync(daemonTokenPath(home), "invalid", { mode: 0o600 });
       }
       const stop = await cli([`--port=${port}`, "stop"], env);
-      assert.equal(stop.code, 0, stop.stderr);
-      assert.match(stop.stdout, /Stopped the daemon/);
+      // Asked without a token, which gives nothing away; one that wants a token cannot prove it
+      // holds this user's, so it is not sent one and stays, said so.
+      assert.ok(requests.every((req) => req.authorization === undefined), "the token is never sent to a daemon that did not prove itself");
       if (protectedLegacy) {
-        const shutdowns = requests.filter((req) => req.path === "/shutdown");
-        assert.deepEqual(shutdowns.map((req) => req.authorization), [undefined, `Bearer ${token}`]);
+        assert.notEqual(stop.code, 0);
+        assert.match(stop.stderr, /cannot prove it holds the token/);
       } else {
-        assert.ok(requests.every((req) => req.authorization === undefined));
+        assert.equal(stop.code, 0, stop.stderr);
+        assert.match(stop.stdout, /Stopped the daemon/);
       }
     } finally {
       await new Promise((resolve) => legacy.close(resolve));
@@ -303,7 +357,7 @@ try {
       fs.rmSync(daemonTokenPath(home));
       const missing = await cli([`--port=${daemon.port}`, "call", "codedroid_status"], env);
       assert.notEqual(missing.code, 0);
-      assert.match(missing.stderr, /daemon token is missing.*End the CodeDroid daemon process/);
+      assert.match(missing.stderr, /cannot prove it holds the token: the daemon token is missing.*end what listens there/);
       assert.equal(fs.existsSync(daemonTokenPath(home)), false);
     } finally {
       await daemon.close();
@@ -324,7 +378,10 @@ try {
     try {
       const stop = await cli([`--port=${daemon.port}`, "stop"], other.env);
       assert.notEqual(stop.code, 0, "a refused stop must fail");
-      assert.match(stop.stderr, new RegExp(`port ${daemon.port} \\(pid ${process.pid}\\) refused to stop`));
+      // Another user's daemon: it cannot prove it holds this user's token, so it is sent nothing.
+      assert.match(stop.stderr, new RegExp(`port ${daemon.port} cannot prove it holds the token`));
+      assert.doesNotMatch(stop.stderr, /kill \d/, "no kill for a pid only that process vouches for");
+      assert.match(stop.stderr, /lsof -nP -iTCP:/);
       assert.doesNotMatch(stop.stdout, /Stopped the daemon/);
       assert.ok(await health(daemon.port), "the daemon is still running, as the message says");
     } finally {

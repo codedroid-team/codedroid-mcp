@@ -14,68 +14,100 @@ import { fileURLToPath } from "url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { buildProxyServer, SHIM_CLIENT_NAME } from "./proxy-core.js";
-import { DEFAULT_PORT, DAEMON_AUTHENTICATION } from "./daemon.js";
+import { DEFAULT_PORT } from "./daemon.js";
 import { daemonTransport } from "./daemon-transport.js";
+import { checkDaemon, fetchHealth, isOwnDaemonProcess, ownToken } from "./daemon-proof.js";
 import { readDaemonToken } from "./host.js";
 import { VERSION } from "./version.js";
 
-/** The daemon's /health on [port], or null when no CodeDroid daemon answers there. */
-export async function fetchHealth(port, timeoutMs = 1500) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/health`, {
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const body = await res.json();
-    return body?.service === "codedroid-mcp-daemon" ? body : null;
-  } catch (e) {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+// Where clients and the CLI find the daemon, and tell this user's from whatever else answers.
+export { checkDaemon, fetchHealth };
+
+/**
+ * How to end what holds [port]. The pid an unproven daemon gives is its own word, so a kill is
+ * suggested only for one `ps` shows is this user's CodeDroid daemon on that port; otherwise the
+ * user is told how to see what really listens there.
+ */
+function howToEnd(health, port) {
+  return isOwnDaemonProcess(health.pid, port)
+    ? `end that process (kill ${health.pid})`
+    : `end what listens there (lsof -nP -iTCP:${port} -sTCP:LISTEN shows it)`;
 }
 
-/** Refuse legacy daemons before sending credentials or accepting their tools. */
-export function assertAuthenticatedDaemon(health, port) {
-  if (health.authentication !== DAEMON_AUTHENTICATION) {
-    throw new Error(
-      `The CodeDroid daemon on port ${port} needs an authentication upgrade. ` +
-        `Run npx -y @codedroid/mcp stop --port=${port}, then reconnect to start an authenticated daemon.`,
+/**
+ * Whether [health], asked with a challenge, came from a daemon too old to answer one (0.1.29 and
+ * earlier): it gave no proof at all, where a current one gives one, right or wrong.
+ */
+function predatesProofs(health) {
+  return !("proof" in health);
+}
+
+/** Why the daemon on [port] is not used, and what to do about it. */
+function unprovenDaemon(health, port) {
+  // Its pid is not shown: it is only what that process says.
+  const daemon = `The CodeDroid daemon on port ${port}`;
+  const end = howToEnd(health, port);
+  // A current daemon, and nothing to prove it against: the file went while this user's daemon held
+  // its token, or this user never had one and the daemon is someone else's.
+  if (!predatesProofs(health) && !ownToken()) {
+    return (
+      `${daemon} cannot prove it holds the token: the daemon token is missing from ~/.codedroid/daemon-token. ` +
+      `If it is your own CodeDroid daemon, ${end} and reconnect to create a new token; if it is not ` +
+      `(another user's, on a shared computer), use another port: --port=<n>.`
     );
   }
+  const older = predatesProofs(health);
+  return (
+    `${daemon} ${older ? "needs an authentication upgrade: it" : ""} cannot prove it holds the token in ` +
+    `~/.codedroid/daemon-token, so this client sends it nothing. If it is your own ${older ? "older " : ""}CodeDroid ` +
+    `daemon, ${end} and reconnect; if it is not (another user's, on a shared computer), use another port: --port=<n>.`
+  ).replace(/  +/g, " ");
+}
+
+/** Refuse a daemon that has not proven it is this user's before sending credentials or accepting its tools. */
+export function assertAuthenticatedDaemon(health, port) {
+  if (!health.proven) throw new Error(unprovenDaemon(health, port));
 }
 
 /**
  * Stops a running daemon and waits until it is gone. Resolves {status, port, pid}, status being
- * "stopped"; "none" when no daemon was running; "refused" when it rejected this user's token; or
+ * "stopped"; "none" when no daemon was running; "refused" when it rejected this user's token;
+ * "unproven" when it cannot prove it is this user's, so it was sent nothing (unprovenDaemon); or
  * "stuck" when it accepted but is still up 5 s later.
  */
 export async function stopDaemon(port = DEFAULT_PORT, { onlyPid } = {}) {
-  const health = await fetchHealth(port);
+  const health = await checkDaemon(port);
   if (!health || (onlyPid && health.pid !== onlyPid)) return { status: "none", port };
   const shutdown = (token) => fetch(`http://127.0.0.1:${port}/shutdown`, {
     method: "POST",
     signal: AbortSignal.timeout(5000),
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   }).catch(() => null);
-  // Legacy daemons need no token, including when the new credential file is invalid. Earlier
-  // token-enabled daemons lacked the capability marker; retry those with a token after a 401.
-  const authenticated = health.authentication === DAEMON_AUTHENTICATION;
-  let res = await shutdown(authenticated ? readDaemonToken() : null);
-  if (!authenticated && res?.status === 401) {
-    await res.arrayBuffer();
-    const token = readDaemonToken();
-    if (token) res = await shutdown(token);
+  // The token goes only to a daemon that proved it holds it. One too old to prove anything is
+  // ended with a signal when `ps` shows it is this user's daemon on this port; one from before
+  // tokens is asked without one, which gives nothing away. Anything else is told nothing.
+  if (health.proven) {
+    const res = await shutdown(ownToken());
+    if (res?.status === 401) return { status: "refused", port, pid: health.pid };
+  } else if (isOwnDaemonProcess(health.pid, port)) {
+    try {
+      process.kill(health.pid, "SIGTERM");
+    } catch (e) {
+      return { status: "unproven", port, pid: health.pid, health };
+    }
+  } else if (health.authentication === undefined) {
+    const res = await shutdown(null);
+    if (res?.status === 401) return { status: "unproven", port, pid: health.pid, health };
+  } else {
+    return { status: "unproven", port, pid: health.pid, health };
   }
-  if (res?.status === 401) return { status: "refused", port, pid: health.pid };
   for (let i = 0; i < 50 && (await fetchHealth(port)); i++) await new Promise((r) => setTimeout(r, 100));
   return { status: (await fetchHealth(port)) ? "stuck" : "stopped", port, pid: health.pid };
 }
 
 /** Why a daemon did not stop, and what to do about it. */
-export function notStopped({ status, port, pid }) {
+export function notStopped({ status, port, pid, health }) {
+  if (status === "unproven") return unprovenDaemon(health ?? { pid }, port);
   const daemon = `The CodeDroid daemon on port ${port}${pid ? ` (pid ${pid})` : ""}`;
   return status === "refused"
     ? `${daemon} refused to stop: it does not accept the token in ~/.codedroid/daemon-token. End that process to stop it.`
@@ -87,11 +119,21 @@ function isOlderDaemon(version) {
   return String(version ?? "").localeCompare(VERSION, "en", { numeric: true }) < 0;
 }
 
+/** Whether a daemon that cannot prove itself is this user's own older one, which stopDaemon ends with a signal. */
+function isOwnOlderDaemon(health, port) {
+  return predatesProofs(health) && isOwnDaemonProcess(health.pid, port);
+}
+
+/** Whether [status] from stopDaemon left a daemon on the port. */
+export function stillRunning(status) {
+  return status === "refused" || status === "stuck" || status === "unproven";
+}
+
 export async function ensureDaemonRunning(port, log, { enableAdbTool = true } = {}) {
-  const existing = await fetchHealth(port);
+  const existing = await checkDaemon(port);
   if (existing) {
-    assertAuthenticatedDaemon(existing, port);
-    if (existing.adbPerClient && !isOlderDaemon(existing.version)) {
+    if (!existing.proven && !isOwnOlderDaemon(existing, port)) assertAuthenticatedDaemon(existing, port);
+    if (existing.proven && existing.adbPerClient && !isOlderDaemon(existing.version)) {
       if (enableAdbTool && !existing.adbToolEnabled) {
         log(`The daemon on port ${port} was started with the adb tool off. Stop it (codedroid-mcp stop --port=${port}) and let this client restart it.`);
       }
@@ -101,7 +143,9 @@ export async function ensureDaemonRunning(port, log, { enableAdbTool = true } = 
     // one on this daemon. onlyPid: another client may have replaced it since the check above.
     log(`Replacing the older daemon (v${existing.version}) on port ${port}.`);
     const stopped = await stopDaemon(port, { onlyPid: existing.pid });
-    if (stopped.status === "refused" || stopped.status === "stuck") {
+    if (stillRunning(stopped.status)) {
+      // Still there: a proven daemon is used as it is; one that never proved itself gets nothing.
+      if (!existing.proven) throw new Error(notStopped(stopped));
       log(notStopped(stopped));
       return;
     }
@@ -122,7 +166,8 @@ export async function ensureDaemonRunning(port, log, { enableAdbTool = true } = 
 
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
-    const health = await fetchHealth(port);
+    // The daemon just started, or whatever took the port first: only one that proves itself is used.
+    const health = await checkDaemon(port);
     if (health) {
       assertAuthenticatedDaemon(health, port);
       log("Daemon is up.");

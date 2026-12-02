@@ -477,7 +477,7 @@ async function main() {
     const { readAccount, readHosts } = await import("./host.js");
     const report = await collectDoctorReport(
       realProbes({
-        daemonHealth: () => daemonHealth(port),
+        daemonHealth: async () => (await import("./stdio-shim.js")).checkDaemon(port ?? (await import("./daemon.js")).DEFAULT_PORT),
         phoneStatus: async () => {
           if (!readHosts().length && !readAccount()) return null;
           const client = await daemonClient(port, enableAdbTool);
@@ -663,9 +663,9 @@ async function main() {
     } catch (e) {
       if (e.code === "EADDRINUSE") {
         const effectivePort = port ?? DEFAULT_PORT;
-        const existing = await daemonHealth(effectivePort);
+        const { assertAuthenticatedDaemon, checkDaemon } = await import("./stdio-shim.js");
+        const existing = await checkDaemon(effectivePort);
         if (existing) {
-          const { assertAuthenticatedDaemon } = await import("./stdio-shim.js");
           assertAuthenticatedDaemon(existing, effectivePort);
           daemonLog(`A CodeDroid daemon is already running on port ${effectivePort}.`);
           process.exit(0);
@@ -694,9 +694,9 @@ async function main() {
   }
 
   if (command === "stop") {
-    const { notStopped, stopDaemon } = await import("./stdio-shim.js");
+    const { notStopped, stillRunning, stopDaemon } = await import("./stdio-shim.js");
     const stopped = await stopDaemon(port);
-    if (stopped.status === "refused" || stopped.status === "stuck") fatal(notStopped(stopped));
+    if (stillRunning(stopped.status)) fatal(notStopped(stopped));
     process.stdout.write(stopped.status === "stopped" ? "Stopped the daemon.\n" : "No daemon was running.\n");
     return;
   }
@@ -713,9 +713,9 @@ async function main() {
     // connecting, holds the old pairing's link; a disconnected one reads the new one.
     const health = await daemonHealth(port);
     if (health && !health.phones && health.phone !== "disconnected") {
-      const { notStopped, stopDaemon } = await import("./stdio-shim.js");
+      const { notStopped, stillRunning, stopDaemon } = await import("./stdio-shim.js");
       const stopped = await stopDaemon(port);
-      if (stopped.status === "refused" || stopped.status === "stuck") {
+      if (stillRunning(stopped.status)) {
         fatal(`Paired, but the running daemon still holds the old pairing. ${notStopped(stopped)}`);
       }
       if (stopped.status === "stopped") log("Restarted the daemon for the new pairing.");
@@ -735,9 +735,9 @@ async function main() {
     // A daemon that serves several phones lets go of it on its next request; an older one holds it until it stops.
     const health = await daemonHealth(port);
     if (health && !health.phones) {
-      const { notStopped, stopDaemon } = await import("./stdio-shim.js");
+      const { notStopped, stillRunning, stopDaemon } = await import("./stdio-shim.js");
       const stopped = await stopDaemon(port);
-      if (stopped.status === "refused" || stopped.status === "stuck") fatal(`Unpaired, but ${notStopped(stopped)}`);
+      if (stillRunning(stopped.status)) fatal(`Unpaired, but ${notStopped(stopped)}`);
     }
     process.stdout.write(
       `Unpaired ${describeHost(removed)}. To also remove this computer on the phone: CodeDroid > Settings > Computers.\n`,

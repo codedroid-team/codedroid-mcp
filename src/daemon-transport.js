@@ -1,4 +1,5 @@
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { provenFetch } from "./daemon-proof.js";
 
 /** Tell the daemon, on initialize, this client's working directory and its adb choice. */
 export const CLIENT_CWD_HEADER = "x-codedroid-cwd";
@@ -38,6 +39,8 @@ class DaemonTransport extends StreamableHTTPClientTransport {
  *
  * [token] is the running daemon's bearer token (host.js readDaemonToken); the SDK applies these
  * headers to every request on the transport — POST, the GET event stream, and the DELETE teardown.
+ * Each of those goes only to a daemon that has just proven it holds the token (daemon-proof.js
+ * provenFetch), so a port taken over between two requests is sent nothing.
  */
 export function daemonTransport(port, token, { enableAdbTool = true } = {}) {
   if (!token) {
@@ -52,5 +55,6 @@ export function daemonTransport(port, token, { enableAdbTool = true } = {}) {
   if (!enableAdbTool) headers[CLIENT_ADB_HEADER] = "off";
   return new DaemonTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
     requestInit: { headers },
+    fetch: provenFetch(port, token),
   });
 }
