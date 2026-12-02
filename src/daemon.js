@@ -16,7 +16,8 @@
  * Endpoints:
  *   POST/GET/DELETE /mcp   Streamable HTTP MCP (per-session) — needs the daemon token
  *   POST /shutdown         stop the daemon — needs the token
- *   GET /health            {ok, version, pid, authentication, phone, phones, sessions, adbToolEnabled, adbPerClient} — unauthenticated
+ *   GET /health            {ok, version, pid, authentication, phone, phones, sessions, adbToolEnabled, adbPerClient} — unauthenticated;
+ *                          with ?challenge=<64 hex>, also {proof}: that this daemon holds the token (daemon-proof.js)
  *   GET /cast/<token>/     a screencast's page and WebSocket (screencast.js) — the token in the path is its credential
  */
 import http from "http";
@@ -39,9 +40,13 @@ import { ScreencastHub, createScreencastTool } from "./screencast.js";
 import { createSessionTools } from "./session-tools.js";
 import { createDevicesTool, createStatusTool } from "./status-tool.js";
 import { cachedUpdate } from "./update-check.js";
+import { CHALLENGE, daemonProof } from "./daemon-proof.js";
 import { VERSION } from "./version.js";
 
 export const DEFAULT_PORT = 4826;
+// What clients from before proofs (0.1.29 and earlier) require to see, and still do: the token is
+// sent the same way. Whether a daemon can prove it holds the token is told by its answering a
+// challenge (`proof`), not by this marker, so those clients keep working with this daemon.
 export const DAEMON_AUTHENTICATION = "bearer-v1";
 // How often the account's phone list is read again from the server: a phone signed in since shows up.
 export const ACCOUNT_REFRESH_MS = 5 * 60_000;
@@ -457,6 +462,12 @@ export async function startDaemon({
       { method: "notifications/tools/list_changed" },
     );
 
+  /** {proof} for a well-formed [challenge] on the port this daemon listens on, else null. */
+  const proofFor = (challenge) =>
+    authToken && challenge && CHALLENGE.test(challenge) && httpServer.address()
+      ? { proof: daemonProof(authToken, httpServer.address().port, challenge) }
+      : null;
+
   const httpServer = http.createServer(async (req, res) => {
     try {
       // Local-only surface: reject DNS-rebinding / cross-origin browser abuse.
@@ -481,6 +492,8 @@ export async function startDaemon({
           sessions: sessions.size,
           adbToolEnabled: enableAdbTool,
           adbPerClient: true,
+          // The answer only this user's daemon can give, so a client sends its token only here.
+          ...(proofFor(url.searchParams.get("challenge")) ?? {}),
         });
         return;
       }

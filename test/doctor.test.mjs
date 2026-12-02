@@ -104,6 +104,15 @@ const healthy = {
   assert.equal(report.ok, false);
 }
 
+// ── Something on the port that cannot prove it is this user's daemon ────────
+{
+  const report = await collectDoctorReport({ ...healthy, daemonHealth: async () => ({ version: VERSION, sessions: 0, adbToolEnabled: true, proven: false }) });
+  const daemon = report.checks.find((c) => c.name === "Daemon");
+  assert.equal(daemon.ok, false, "a squatter is not the daemon");
+  assert.match(daemon.detail, /cannot prove it holds your token/);
+  assert.match(daemon.fix, /--port=<n>/);
+}
+
 // ── The daemon could not say ────────────────────────────────────────────────
 {
   const report = await collectDoctorReport({ ...healthy, phoneStatus: async () => { throw new Error("connect ECONNREFUSED"); } });

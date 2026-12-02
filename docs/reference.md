@@ -610,10 +610,23 @@ unreadable credentials cause an error and are never silently replaced. If `~/.co
 provision a valid token there first: a regular file owned by your user, containing a cryptographically
 random 32-byte value as 64 lowercase hexadecimal characters, with permissions `0600`. The daemon does not search temporary directories for credentials.
 
-After upgrading from an unauthenticated daemon, run `npx -y @codedroid/mcp stop` and reconnect.
-For a custom port, pass the same `--port=<n>` to `stop`. New clients refuse legacy daemons until they
-are restarted. If the token was deleted while a daemon was running, end the daemon process (its pid
-is available at `/health`), then reconnect; discovery does not recreate credentials.
+The stdio client and the CLI send the token only to a daemon that proves it holds the same one:
+they ask `/health?challenge=<random>`, and the daemon answers with an HMAC of the challenge and its
+port keyed with the token. They ask before every request, not only when they connect, so a port
+that changes hands between two calls (the daemon stopped, someone else bound it) is sent nothing;
+the check is one loopback round trip. On a computer with several users, anyone can listen on 127.0.0.1, so
+whatever takes the port first and answers `/health` cannot prove anything, is sent nothing, and the
+client says so. An HTTP client configured with the token sends it without that check: on a shared
+computer, use the stdio client instead. Clients from 0.1.29 and earlier keep working with a newer daemon, the same way: they send
+the token without the check, so update every client on a shared computer.
+
+A daemon from 0.1.29 or earlier cannot answer the challenge. The client ends it with a signal when
+`ps` shows it is your own CodeDroid daemon started with that `--port`, and starts the new one.
+Otherwise (a daemon started without `--port`, or on Windows) it stops and asks you to end what
+listens on the port, which `lsof -nP -iTCP:<port> -sTCP:LISTEN` shows; the message gives a pid to
+kill only when `ps` confirms it is yours, since an unproven process can claim any pid. Use another
+port with `--port=<n>` if it is not yours. If the token was deleted while a daemon was
+running, end the daemon process the same way, then reconnect; discovery does not recreate credentials.
 
 After pairing, run `npx -y @codedroid/mcp connect` to start the shared daemon before connecting
 an HTTP client.
@@ -783,7 +796,7 @@ phones, or call `codedroid_status` from your agent to diagnose a connection prob
 | Connection was stopped on the phone | Wait one minute before reconnecting. |
 | adb cannot find the phone | Connect it over USB, or run `adb pair <ip:port>` followed by `adb connect <ip:port>` for wireless debugging. |
 | The agent has no `adb` tool | Check that `--no-adb` or `CODEDROID_MCP_ADB=0` is not set for the client or the daemon: see [adb setup](#adb-setup). |
-| Daemon needs an authentication upgrade | Run `npx -y @codedroid/mcp stop` (with `--port=<n>` for a custom port), then reconnect. |
+| Daemon needs an authentication upgrade, or cannot prove it holds the token | If it is your own daemon, end it (`lsof -nP -iTCP:<port> -sTCP:LISTEN` shows its pid), then reconnect. If it is not (another user's, on a shared computer), use another port: `--port=<n>`. |
 | `Unauthorized: send this user's daemon token` | Update the client (`npx -y @codedroid/mcp@latest`). An HTTP client must send the token in `~/.codedroid/daemon-token`. |
 
 Force-stopping or running instrumentation against `com.codedroid.agent` disables its accessibility
@@ -828,7 +841,8 @@ phones with a short-lived access token renewed from the login as needed. The
 daemon serves MCP on loopback only and requires your daemon token, kept in
 `~/.codedroid/daemon-token` (0600): the daemon creates it the first time it starts, and clients on
 this computer read it. A process that cannot read your home directory cannot drive the phone or the
-`adb` tool. The host-side `adb` tool runs commands on this computer, within the limits in
+`adb` tool, nor get the token by answering on the daemon's port first: the client sends it only to a
+daemon that proves it holds it. The host-side `adb` tool runs commands on this computer, within the limits in
 [adb setup](#adb-setup). Daemon logs are written to `~/.codedroid/daemon.log`.
 
 ## Development

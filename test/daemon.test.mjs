@@ -22,6 +22,7 @@ import {
   CallToolRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { startDaemon } from "../src/daemon.js";
+import { isDaemonProof, newChallenge } from "../src/daemon-proof.js";
 import { daemonTokenPath, readDaemonToken } from "../src/host.js";
 
 const FAKE_INSTRUCTIONS = "FAKE PHONE INSTRUCTIONS — agents must see this at handshake.";
@@ -147,7 +148,20 @@ try {
   assert.equal(health.phone, "connected");
   assert.equal(health.sessions, 2);
   assert.equal(health.adbToolEnabled, false, "/health must say adb is off");
-  assert.equal(health.authentication, "bearer-v1");
+  assert.equal(health.authentication, "bearer-v1", "unchanged, so clients from before proofs keep working");
+  assert.ok(!("proof" in health), "no challenge, no proof");
+
+  // ── /health proves the daemon holds this user's token, for a fresh challenge on its own port ─
+  {
+    const challenge = newChallenge();
+    const proven = await fetch(`http://127.0.0.1:${daemon.port}/health?challenge=${challenge}`).then((r) => r.json());
+    assert.ok(isDaemonProof(daemon.authToken, daemon.port, challenge, proven.proof), "the daemon's proof verifies");
+    assert.ok(!isDaemonProof("another-users-token", daemon.port, challenge, proven.proof), "only with the same token");
+    assert.ok(!isDaemonProof(daemon.authToken, daemon.port + 1, challenge, proven.proof), "a proof is for its own port");
+    assert.ok(!isDaemonProof(daemon.authToken, daemon.port, newChallenge(), proven.proof), "and its own challenge");
+    const odd = await fetch(`http://127.0.0.1:${daemon.port}/health?challenge=not-hex`).then((r) => r.json());
+    assert.ok(!("proof" in odd), "a malformed challenge gets no proof");
+  }
   assert.ok(!("error" in health), "connection errors belong behind authentication");
   assert.ok(!("device" in health), "/health must not leak the phone's id/model/server");
 

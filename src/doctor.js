@@ -26,7 +26,7 @@ const fix = (name, detail, how) => ({ name, ok: false, detail, fix: how });
  * @param {() => object|null} [probes.account]  host.js readAccount: the account this computer is signed in with
  * @param {() => object[]} probes.pairings  host.js readHosts: the account's phones and the pairings
  * @param {() => Promise<string|null>} [probes.latestVersion]  the newest version on npm, asked now
- * @param {() => Promise<object|null>} probes.daemonHealth  the running daemon's /health
+ * @param {() => Promise<object|null>} probes.daemonHealth  the running daemon's /health, with `proven` (daemon-proof.js checkDaemon)
  * @param {() => Promise<object|null>} probes.phoneStatus  codedroid_status's result, connecting; null when it cannot run
  * @param {() => Array<{name: string, installed: () => boolean, check?: () => {status: string, detail: string}}>} probes.clients
  * @returns {Promise<{checks: Array<{name, ok, detail, fix?}>, ok: boolean}>}
@@ -124,6 +124,13 @@ export async function collectDoctorReport(probes) {
   }
   if (!health) {
     push(ok("Daemon", "not running (a client starts it when it connects)"));
+  } else if (health.proven === false) {
+    // Whatever answers the port without proving it holds this user's token: clients send it nothing.
+    push(fix(
+      "Daemon",
+      "something on the daemon's port answers as a CodeDroid daemon but cannot prove it holds your token, so clients send it nothing",
+      "If it is your own older daemon, end it; if it is another user's, use another port with --port=<n> for the daemon and every client.",
+    ));
   } else if (health.version !== VERSION) {
     push(ok("Daemon", `v${health.version} on port ${health.port ?? "?"}, this CLI is ${VERSION}: the next client of ${VERSION} replaces it`));
   } else {

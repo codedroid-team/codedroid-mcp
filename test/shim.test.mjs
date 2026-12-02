@@ -156,7 +156,7 @@ try {
   // What answers the port meanwhile drops the shim's session and refuses a new one (a legacy daemon).
   await daemon.close();
   const impostor = http.createServer((req, res) => {
-    const legacy = req.url === "/health";
+    const legacy = req.url.startsWith("/health");
     res.writeHead(legacy ? 200 : 404, { "Content-Type": "application/json" });
     res.end(JSON.stringify(legacy ? { ok: true, service: "codedroid-mcp-daemon" } : { error: "Session not found" }));
   });
