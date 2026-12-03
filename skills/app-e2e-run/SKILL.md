@@ -33,6 +33,29 @@ report which checks adb would have made.
    pull cannot create a folder, so every screenshot would fail without it. A full run's folder is the
    zero-padded date alone; the quality numbers read the newest such folder.
 
+## Several devices
+
+With two or more devices `available` in `codedroid_devices`, the cases can run on them at once,
+one worker agent per device. Split only when the user wants it and the groups share no data:
+
+- Give each device its own app account, or split by feature so no two devices touch the same
+  items. Two devices on one account break each other's checks. A case and every case it
+  `Needs:` stay on one device. Setup and cleanup cases run on every device.
+- Assign each worker one device by its id. On the local bridge, subagents of one session share
+  that session's hold: a subagent's `claim_device` on a device another subagent holds succeeds
+  with `yours: true`, and both then drive the same screen. Never let workers pick with `"any"`.
+  Separate agent processes (another session, `claude -p`) get holds of their own and see `in_use`.
+- Before handing devices out, `release_device` every one you touched: your first action on a
+  device holds it for 5 minutes.
+- Each worker: `claim_device` its device first, passes `device` on every call and `-s <serial>` on
+  every `adb`, saves its screenshots into the same report folder, and returns its rows to you.
+  You write the one `REPORT.md`.
+- Devices differ in screen size, orientation and Android version, and cases are often written on
+  one of them. A case that fails on one device only: run it on the other before you judge it. A
+  control that `get_screen` lists on one device and not on another, while it shows in a
+  screenshot, is hidden by the app itself (`adb shell uiautomator dump` still lists it): the
+  environment, not an app bug.
+
 ## Each case
 
 A `manual` case is never run: give it a `not run` row with its `Why manual:` reason, and never
@@ -104,7 +127,9 @@ with one report; say in Notes which cases ran after the pause.
 cases it did not reach: a dated report folder with no `REPORT.md` is a problem.
 
 - A header: build, device, account, date; passed / failed / not run. Without adb, say what the run
-  could not check: the installed build, the crash buffer, the screenshot files.
+  could not check: the installed build, the crash buffer, the screenshot files. A run on several
+  devices lists each one (model, Android version, build, account), and each case's Notes name its
+  device.
 - A table by priority, and one by feature (from each case's `Feature:` line): passed / failed /
   not run per feature, so a feature with nothing run shows.
 - Each failure: the case, the step that failed, what the screen showed, its class, and its
