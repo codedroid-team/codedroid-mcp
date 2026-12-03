@@ -51,7 +51,8 @@ wherever they sit in the file.
    Otherwise, with the local bridge, `record_start` with the case id as `name`, then `open_app`
    once more, so the flow starts by launching the app. Follow the steps with `get_screen`, `tap`,
    `type_text`, `swipe`, `press_key` and `wait_for`, reading `after` each time. A step you cannot
-   do as written fails the case: stop there.
+   do as written fails the case: stop there. The exception is a step that only prepares what the
+   case tests (its `Inconclusive if:` names it): that case is `not run` (environment).
 3. While a step runs CodeDroid's own agent (`run_task`), poll `get_task`; when it shows a
    `question`, answer with `answer_task` as the case says, or ask the user if the case does not.
    A task started from the composer keeps acting tools `busy`, so its steps tap with `adb` `shell

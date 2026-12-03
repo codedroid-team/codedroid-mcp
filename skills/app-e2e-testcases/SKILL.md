@@ -21,9 +21,9 @@ Tier: core · Depth: screen
 Run mode: phone
 Changes: data
 Preconditions: "My skills" is open; searching "e2e-timer" finds nothing.
+Baseline: searching "e2e-timer" in "My skills" shows no result.
 Steps:
 1. Tap "New skill", name it "e2e-timer", tap "Save".
-Baseline: searching "e2e-timer" in "My skills" shows no result.
 Expected: "e2e-timer" is listed under "My skills".
 Fail if: no "e2e-timer" row, or two of them.
 Inconclusive if: "e2e-timer" was already listed before "Save", or "My skills" did not load.
@@ -125,24 +125,31 @@ Steps:
 
 ## Preconditions, the observation rubric and cleanup
 
-Every case but a setup case has these lines; `e2e report` lists a missing one as a problem.
+Every case but a setup case has these lines; `e2e report` lists a missing one as a problem. Any of
+them may wrap onto the next lines; only `Covers:` must stay on one line.
 
 - `Preconditions:` what must be true before step 1: the screen it starts on, the account, the items
-  it needs. On the line, or as a list right under an empty `Preconditions:` line. `Start:` is its
-  old name and is still read; a case has one or the other. `Needs:` stays its own line.
+  it needs. On the line, or as a list right under an empty `Preconditions:` line. When the top of
+  the file describes a start state every case shares, name it and add only what this case needs
+  ("the start state above; no folder "e2e-tc-dup""). `Start:` is its old name and is still read; a
+  case has one or the other. `Needs:` stays its own line.
 - `Changes:` the most lasting thing the case changes, across its steps and cleanup: `none` (it only
   reads), `view` (a screen, a search, a sheet: nothing is saved), `data` (it saves, deletes or
   changes a setting, even if its cleanup undoes it), or `unsure`. A `data` or `unsure` case has a
   `Cleanup:` and a `Cleanup check:` line; a `none` case has no `Cleanup:`.
 - `Baseline:` what to read before step 1 that the Expected lines are compared with: the list
-  without the item, the setting's value. Leave it out only when the claim needs no before and
-  after, and leaving it out cannot let a broken app pass.
+  without the item, the setting's value. Write it under `Preconditions:`, before `Steps:`. Give one
+  whenever an Expected line is a count, a value or a list that only means something against what
+  was there before; leave it out only when the claim needs no before and after, and leaving it out
+  cannot let a broken app pass.
 - `Expected:` the pass condition, as above.
 - `Fail if:` a reading that contradicts Expected while the case itself ran as written: the wrong
   item, two of them, the old value, an empty result. Not "the screen did not load".
 - `Inconclusive if:` when the run cannot judge the claim: a precondition was not met, the baseline
   could not be read or already showed the result, the case reached the wrong item or screen. The
-  run reports it as not run (environment), never as fail.
+  run reports it as not run (environment), never as fail. Draw the line by what the case tests: a
+  step that only prepares (makes the first folder so a second one can clash) and could not be done
+  is inconclusive; the app failing at the action the case is about is a `Fail if:` reading.
 - `Cleanup check:` what shows the cleanup worked: the item is gone, the value is back. It checks
   the reset, not the feature.
 
