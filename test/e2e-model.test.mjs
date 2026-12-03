@@ -65,7 +65,7 @@ try {
   assert.equal(v1b.status, "approved");
   assert.deepEqual(tc1b, {
     id: "TC-1b", priority: "P1", title: "Saving with no connection keeps the text", feature: "F1", type: "negative",
-    covers: [{ ref: "R1.f1", caps: ["C4"] }, { ref: "R1.f2", caps: [] }], tier: "core", depth: "screen", mode: "phone", needs: [], retired: null, line: 14, lines: [14, 20],
+    covers: [{ ref: "R1.f1", caps: ["C4"] }, { ref: "R1.f2", caps: [] }], tier: "core", depth: "screen", mode: "phone", changes: "view", needs: [], retired: null, line: 19, lines: [19, 31],
   });
   assert.equal(m.results.report, "reports/2026-01-02/REPORT.md");
   const r = Object.values(m.results.byCase);
@@ -82,7 +82,7 @@ try {
 
   // A case covering an undefined requirement.
   let p = readE2e(copy((d) => sub(d, "TESTCASES.md", "Covers: R4 (C2)", "Covers: R9 (C2)"))).problems;
-  assert.deepEqual(p, [{ file: "TESTCASES.md", line: 38, message: "R9 is referenced but not defined" }]);
+  assert.deepEqual(p, [{ file: "TESTCASES.md", line: 57, message: "R9 is referenced but not defined" }]);
 
   // A duplicate capability id.
   p = readE2e(copy((d) => sub(d, "INVENTORY.md", "| C6 |", "| C4 |"))).problems;
@@ -155,15 +155,15 @@ try {
 
   // An unclosed code fence is a problem and does not hide what follows.
   const fence = readE2e(copy((d) => sub(d, "TESTCASES.md", "### TC-1c", "```\n### TC-1c")));
-  assert.deepEqual(fence.problems, [{ file: "TESTCASES.md", line: 21, message: "code fence opened here is never closed" }]);
+  assert.deepEqual(fence.problems, [{ file: "TESTCASES.md", line: 32, message: "code fence opened here is never closed" }]);
   assert.equal(fence.cases.length, 6);
 
   // A Covers bracket naming a capability that is not in that requirement's Caps is a problem, on the Covers line
   // (TC-3a's is line 34; TC-1b's R1.f1 entry checks R1's Caps, line 16). An undefined cap is only "not defined".
   let notIn = readE2e(copy((d) => sub(d, "TESTCASES.md", "Covers: R4 (C2)", "Covers: R4 (C6)")));
-  assert.deepEqual(notIn.problems, [{ file: "TESTCASES.md", line: 38, message: "C6 is not in R4's Caps" }]);
+  assert.deepEqual(notIn.problems, [{ file: "TESTCASES.md", line: 57, message: "C6 is not in R4's Caps" }]);
   notIn = readE2e(copy((d) => sub(d, "TESTCASES.md", "R1.f1 (C4)", "R1.f1 (C1)")));
-  assert.deepEqual(notIn.problems, [{ file: "TESTCASES.md", line: 16, message: "C1 is not in R1's Caps" }]);
+  assert.deepEqual(notIn.problems, [{ file: "TESTCASES.md", line: 21, message: "C1 is not in R1's Caps" }]);
 
   // A report folder with an unsafe name is never chosen and is reported.
   const odd = '2027"><s>';
@@ -191,20 +191,55 @@ try {
 
   // A Covers, Proves or Caps line that names nothing is a problem.
   p = readE2e(copy((d) => sub(d, "TESTCASES.md", "Covers: R4 (C2)", "Covers:"))).problems;
-  assert.deepEqual(p, [{ file: "TESTCASES.md", line: 38, message: "TC-3a Covers: names nothing" }]);
+  assert.deepEqual(p, [{ file: "TESTCASES.md", line: 57, message: "TC-3a Covers: names nothing" }]);
   p = readE2e(copy((d) => sub(d, "CUJs.md", "Proves: R4", "Proves: "))).problems.map((x) => x.message);
   assert.deepEqual(p, ["CUJ-3 Proves: names nothing"]);
   p = readE2e(copy((d) => sub(d, "PRD.md", "  Caps: C2\n", "  Caps:\n"))).problems.map((x) => x.message);
   assert.deepEqual(p, ["R4 Caps: names nothing", "C2 is not in R4's Caps"]);
 
   // Needs: names cases, each of which must exist.
-  const needs = readE2e(copy((d) => sub(d, "TESTCASES.md", "Run mode: phone\nStart:", "Run mode: phone\nNeeds: TC-1b (makes e2e-x), TC-9z\nStart:")));
+  const needs = readE2e(copy((d) => sub(d, "TESTCASES.md", "Run mode: phone\nPreconditions:", "Run mode: phone\nNeeds: TC-1b (makes e2e-x), TC-9z\nPreconditions:")));
   assert.deepEqual(needs.cases[0].needs, ["TC-1b", "TC-9z"]);
   assert.deepEqual(needs.problems, [{ file: "TESTCASES.md", line: 8, message: "TC-9z is referenced but not defined" }]);
 
+  // The observation rubric: every case that proves something has Preconditions (Start: is its old name),
+  // Changes, Fail if and Inconclusive if; what it changes decides the Cleanup and Cleanup check it needs.
+  assert.deepEqual(m.cases.map((c) => c.changes), ["data", "view", "none", "none", "view", "view"]);
+  const tcp = (...edits) => readE2e(copy((d) => { for (const [from, to] of edits) sub(d, "TESTCASES.md", from, to); })).problems
+    .map((x) => `${x.line}: ${x.message}`);
+  assert.deepEqual(tcp(["Preconditions: a fresh install.", "Start: a fresh install."]), []);
+  assert.deepEqual(tcp(["Preconditions: a fresh install.\n", "Preconditions: a fresh install.\nStart: a fresh install.\n"]),
+    ["9: TC-1a has two Preconditions: lines (Start: is its old name)"]);
+  assert.deepEqual(tcp(["Preconditions: the list is open.\n", ""]), ["67: TC-3b has no Preconditions: line"]);
+  assert.deepEqual(tcp(["Preconditions: the list is open.", "Preconditions:"]), ["74: TC-3b Preconditions: names nothing"]);
+  assert.deepEqual(tcp(["Fail if: notes are still listed.\n", ""]), ["67: TC-3b has no Fail if: line"]);
+  assert.deepEqual(tcp(["Inconclusive if: the search box did not take the query.\n", ""]), ["67: TC-3b has no Inconclusive if: line"]);
+  assert.deepEqual(tcp(["Fail if: notes are still listed.\n", "Fail if: notes are still listed.\nFail if: again.\n"]),
+    ["76: TC-3b has two Fail if: lines"]);
+  assert.deepEqual(tcp(["Changes: view\nPreconditions: the list is open.", "Preconditions: the list is open."]),
+    ["67: TC-3b has no Changes: line (none, view, data or unsure)"]);
+  assert.deepEqual(tcp(["Changes: view\nPreconditions: the list is open.", "Changes: lots\nPreconditions: the list is open."]),
+    ["73: Changes must be none, view, data or unsure"]);
+  assert.deepEqual(tcp(["Changes: data", "Changes: unsure"]), []);
+  assert.deepEqual(tcp(["Cleanup check: the list is empty again.\n", ""]), ["3: TC-1a changes data and has no Cleanup check: line"]);
+  assert.deepEqual(tcp(["Cleanup: delete the note.\n", ""]), ["3: TC-1a changes data and has no Cleanup: line"]);
+  assert.deepEqual(tcp(["Changes: data", "Changes: unsure"], ["Cleanup: delete the note.\n", ""], ["Cleanup check: the list is empty again.\n", ""]),
+    ["3: TC-1a changes unsure and has no Cleanup: line", "3: TC-1a changes unsure and has no Cleanup check: line"]);
+  assert.deepEqual(tcp(["Cleanup: clear the search.", "Cleanup check: the box is empty."]), ["55: TC-3a has a Cleanup check: line and no Cleanup: line"]);
+  assert.deepEqual(tcp(["Fail if: the note opens empty.\n", "Fail if: the note opens empty.\nCleanup: close it.\n"]),
+    ["32: TC-1c says Changes: none but has a Cleanup: line"]);
+  assert.deepEqual(tcp(["Changes: view\nPreconditions: the list is open.", "Changes: view\nChanges: data\nPreconditions: the list is open."]),
+    ["74: TC-3b has two Changes: lines"]);
+  // An empty Preconditions: line that ends its case has no list under it either.
+  assert.deepEqual(tcp(["Preconditions: the list is open.\n", ""], ["did not take the query.", "did not take the query.\nPreconditions:"]),
+    ["76: TC-3b Preconditions: names nothing"]);
+  // A setup case proves nothing: it needs no rubric.
+  const setupOnly = readE2e(copy((d) => fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n### TC-00 · P1 · Remove e2e- leftovers\nFeature: all · Type: setup\nRun mode: phone\nSteps:\n1. Delete each e2e- note.\n")));
+  assert.deepEqual(setupOnly.problems, []);
+
   // Any letters or digits after TC- make a case id (a bug case TC-B1 too); its report row is stored.
   const bug = readE2e(copy((d) => {
-    fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n### TC-B1 · P1 · Saving twice keeps one note\nFeature: F1 · Type: negative\nCovers: R1 (C4)\nTier: edge · Depth: kept\nRun mode: phone\nExpected: one note in the list.\n");
+    fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n### TC-B1 · P1 · Saving twice keeps one note\nFeature: F1 · Type: negative\nCovers: R1 (C4)\nTier: edge · Depth: kept\nRun mode: phone\nExpected: one note in the list.\nChanges: none\nPreconditions: x\nFail if: x\nInconclusive if: x\n");
     fs.appendFileSync(path.join(d, "reports/2026-01-02/REPORT.md"), "| TC-B1 | fail | P1 | Saving twice keeps one note | |\n");
   }));
   assert.deepEqual(bug.problems, []);
@@ -266,7 +301,7 @@ try {
   p = readE2e(copy((d) => fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n### TC-00 · P1 · Remove leftovers\nFeature: all · Type: setup\nCovers: R1\nTier: core · Depth: kept\nRun mode: phone\n"))).problems;
   assert.deepEqual(p, []);
   // A case that is not setup still needs all four.
-  p = readE2e(copy((d) => fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n### TC-1d · P1 · Plain\nFeature: F1 · Type: happy\nRun mode: phone\nExpected: the list.\n"))).problems.map((x) => x.message);
+  p = readE2e(copy((d) => fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n### TC-1d · P1 · Plain\nFeature: F1 · Type: happy\nRun mode: phone\nExpected: the list.\nChanges: none\nPreconditions: x\nFail if: x\nInconclusive if: x\n"))).problems.map((x) => x.message);
   assert.deepEqual(p, ["TC-1d has no Covers: line", "TC-1d has no Tier: line (smoke, core, deep or edge)", "TC-1d has no Depth: line (screen, elsewhere or kept)"]);
 
   // Non-goal lines: capabilities the PRD sets aside, with a reason. Prose bullets under Non-goals are ignored.
@@ -319,7 +354,7 @@ try {
   assert.deepEqual(readE2e(copy((d) => sub(d, "CUJs.md", "Proves: R4", "Proves: none"))).problems.map((x) => x.message), ["none is referenced but not defined"]);
 
   // Round 2. A manual deep case is not a deep case: it neither closes F2 nor blocks `Gap: F2 deep`.
-  const manualDeep = "\n### TC-3m · P2 · Manual deep\nFeature: F2 · Type: happy\nCovers: R4 (C2)\nTier: deep · Depth: screen\nRun mode: manual\nWhy manual: x\nExpected: x\n";
+  const manualDeep = "\n### TC-3m · P2 · Manual deep\nFeature: F2 · Type: happy\nCovers: R4 (C2)\nTier: deep · Depth: screen\nRun mode: manual\nWhy manual: x\nExpected: x\nChanges: none\nPreconditions: x\nFail if: x\nInconclusive if: x\n";
   g = readE2e(copy((d) => fs.appendFileSync(path.join(d, "TESTCASES.md"), `${manualDeep}\n## Gaps\n- Gap: F2 deep · only a wipe goes deeper\n`)));
   assert.deepEqual(g.problems, []);
   g = readE2e(copy((d) => fs.appendFileSync(path.join(d, "TESTCASES.md"), `${manualDeep.replace("manual", "phone")}\n## Gaps\n- Gap: F2 deep · x\n`)));
@@ -364,8 +399,8 @@ try {
   assert.deepEqual(twice.problems.map((x) => `${x.file}:${x.line}: ${x.message}`), [
     "PRD.md:11: R1 has two Caps: lines", "PRD.md:13: R1 has two Proof: lines", "PRD.md:15: R1 has two Fails: lines",
     "CUJs.md:19: CUJ-3 has two Proves: lines",
-    "TESTCASES.md:49: TC-3b has two Feature: lines", "TESTCASES.md:50: TC-3b has two Covers: lines", "TESTCASES.md:51: TC-3b has two Tier: lines",
-    "TESTCASES.md:52: TC-3b gives Depth twice: on its Tier: line and on a Depth: line", "TESTCASES.md:53: TC-3b has two Run mode: lines",
+    "TESTCASES.md:77: TC-3b has two Feature: lines", "TESTCASES.md:78: TC-3b has two Covers: lines", "TESTCASES.md:79: TC-3b has two Tier: lines",
+    "TESTCASES.md:80: TC-3b gives Depth twice: on its Tier: line and on a Depth: line", "TESTCASES.md:81: TC-3b has two Run mode: lines",
   ]);
   assert.deepEqual([twice.requirements[0].caps, twice.requirements[0].proof, twice.requirements[0].fails.length], [["C4"], "kept", 2]);
   assert.deepEqual(twice.cujs[2].proves, ["R4"]);
@@ -440,7 +475,7 @@ try {
   assert.deepEqual(readE2e(copy((d) => sub(d, "PRD.md", "### F2 · Search · P1", "### F2 · Search · P7"))).problems, [{ file: "PRD.md", line: 25, message: "F2 priority must be P0, P1 or P2" }]);
   assert.deepEqual(readE2e(copy((d) => sub(d, "CUJs.md", "· P1 · phone", "· P1 · robot"))).problems, [{ file: "CUJs.md", line: 17, message: "CUJ-3 mode must be phone, task or manual" }]);
   assert.deepEqual(readE2e(copy((d) => sub(d, "CUJs.md", "Proves: R4\n", ""))).problems, [{ file: "CUJs.md", line: 17, message: "CUJ-3 has no Proves: line" }]);
-  assert.deepEqual(readE2e(copy((d) => sub(d, "TESTCASES.md", "Tier: smoke · Depth: screen", "Tier: sideways · Depth: screen"))).problems, [{ file: "TESTCASES.md", line: 39, message: "Tier must be smoke, core, deep or edge" }]);
+  assert.deepEqual(readE2e(copy((d) => sub(d, "TESTCASES.md", "Tier: smoke · Depth: screen", "Tier: sideways · Depth: screen"))).problems, [{ file: "TESTCASES.md", line: 58, message: "Tier must be smoke, core, deep or edge" }]);
   // A level-2 heading that is not a feature ends the feature group: the journey under it has none.
   const ungrouped = readE2e(copy((d) => fs.appendFileSync(path.join(d, "CUJs.md"), "\n## Extras\n\n### CUJ-4 · Export · P2 · phone\nProves: R4\n")));
   assert.deepEqual([ungrouped.problems, ungrouped.cujs[3].feature], [[], null]);
@@ -462,7 +497,7 @@ try {
   // Covers: is one line: a wrapped rest is reported, not silently dropped.
   for (const rest of ["  R1.f2", "R1.f2"]) {
     const w = readE2e(copy((d) => sub(d, "TESTCASES.md", "Covers: R1.f1 (C4), R1.f2\n", `Covers: R1.f1 (C4),\n${rest}\n`))).problems;
-    assert.deepEqual(w, [{ file: "TESTCASES.md", line: 17, message: "TC-1b Covers: goes on to this line: keep it on one line" }], rest);
+    assert.deepEqual(w, [{ file: "TESTCASES.md", line: 22, message: "TC-1b Covers: goes on to this line: keep it on one line" }], rest);
   }
 
   assert.deepEqual(said("TESTCASES.md", "1. Tap \"New note\", type a title, tap \"Save\".\n", "1. Tap \"New note\", type a title, tap \"Save\".\n   then wait.\n"), [], "an indented line elsewhere in a case");

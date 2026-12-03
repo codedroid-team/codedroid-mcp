@@ -189,7 +189,7 @@ try {
   // A control another journey's case failed still passes in a journey whose own cases all passed; a feature
   // row counts the cases on its requirements. TC-1d (CUJ-1) fails on C2; TC-3a and TC-3b (CUJ-3) pass on it.
   const shared = quality(readE2e(copy((d) => {
-    fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n### TC-1d · P1 · Search from a note\nFeature: F1 · Type: happy\nCovers: R4 (C2)\nTier: core · Depth: screen\nRun mode: phone\nExpected: x\n");
+    fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n### TC-1d · P1 · Search from a note\nFeature: F1 · Type: happy\nCovers: R4 (C2)\nTier: core · Depth: screen\nRun mode: phone\nExpected: x\nChanges: none\nPreconditions: x\nFail if: x\nInconclusive if: x\n");
     sub(d, "reports/2026-01-02/REPORT.md", "| TC-3b | fail |", "| TC-3b | pass |");
     fs.appendFileSync(path.join(d, "reports/2026-01-02/REPORT.md"), "| TC-1d | fail | P1 | Search from a note | |\n");
   })));
@@ -291,7 +291,7 @@ try {
   assert.equal(noDeep.open.length, 4);
   assert.deepEqual(quality(readE2e(copy((d) => { sub(d, "TESTCASES.md", "Tier: deep · Depth: kept", "Tier: core · Depth: kept"); fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n## Gaps\n- Gap: F1 deep · reason\n"); }))).open.map((o) => o.ref), ["R3", "R4", "R2.f1"]);
   // A manual case leaves a requirement open (and a manual deep case is not a deep case: see a8).
-  assert.equal(withAdded("\n### TC-1z · P1 · Added\nFeature: F1 · Type: happy\nCovers: R3\nTier: deep · Depth: screen\nRun mode: manual\nWhy manual: x\nExpected: x\n").open.length, 3);
+  assert.equal(withAdded("\n### TC-1z · P1 · Added\nFeature: F1 · Type: happy\nCovers: R3\nTier: deep · Depth: screen\nRun mode: manual\nWhy manual: x\nExpected: x\nChanges: none\nPreconditions: x\nFail if: x\nInconclusive if: x\n").open.length, 3);
   // A gap that also has a case is a problem and does not count as acknowledged.
   const both2 = quality(readE2e(copy((d) => fs.appendFileSync(path.join(d, "TESTCASES.md"), "\n## Gaps\n- Gap: R4 · x\n"))));
   assert.equal(both2.ok, false);
@@ -523,7 +523,7 @@ try {
   put("PRD.md", "### F1 · A · P1\n- R1 · one\n  Caps: C1, C2, C3, C4\n  Proof: screen\n  Fails:\n  - R1.f1 · f1\n  - R1.f2 · f2\n  - R1.f3 · f3\n"
     + "### F2 · B · P1\n- R2 · two\n  Caps: C5, C6\n  Proof: screen\n  Fails:\n  - R2.f1 · f\n- R3 · three\n  Caps: C7\n  Proof: screen\n  Fails: none in source\n\n## Non-goals\n- Non-goal: C10 · later\n");
   put("CUJs.md", "## F1 · A\n### CUJ-1 · j · P1 · phone\nProves: R1\n## F2 · B\n### CUJ-2 · k · P1 · phone\nProves: R2, R3\n");
-  const tcBlock = (id, f, covers, mode) => `### ${id} · P1 · t\nFeature: ${f} · Type: happy\nCovers: ${covers}\nTier: core · Depth: screen\nRun mode: ${mode}\n${mode === "manual" ? "Why manual: x\n" : ""}Expected: x\n\n`;
+  const tcBlock = (id, f, covers, mode) => `### ${id} · P1 · t\nFeature: ${f} · Type: happy\nCovers: ${covers}\nTier: core · Depth: screen\nRun mode: ${mode}\n${mode === "manual" ? "Why manual: x\n" : ""}Expected: x\nChanges: none\nPreconditions: x\nFail if: x\nInconclusive if: x\n\n`;
   put("TESTCASES.md", tcBlock("TC-1a", "F1", "R1 (C1)", "phone") + tcBlock("TC-1b", "F1", "R1 (C2)", "phone") + tcBlock("TC-1c", "F1", "R1 (C3)", "task")
     + tcBlock("TC-1d", "F1", "R1.f1 (C4)", "task") + tcBlock("TC-2a", "F2", "R2", "phone") + tcBlock("TC-2b", "F2", "R3", "manual")
     + "## Gaps\n- Gap: R1.f2 · a\n- Gap: R1.f3 · b\n- Gap: R3 · c\n");

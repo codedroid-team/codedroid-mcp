@@ -1,6 +1,6 @@
 ---
 name: app-e2e-testcases
-description: Turn an app's approved CUJs into test cases an agent can run on the real phone through CodeDroid - start state, steps by exact label, expected outcomes, cleanup, with negative cases for each feature's gates and harmful controls - into e2e/TESTCASES.md. Use as step 4 of app-e2e, when asked to write or plan test cases, or when e2e cases are flaky, pass by accident, or leave data behind.
+description: Turn an app's approved CUJs into test cases an agent can run on the real phone through CodeDroid - preconditions, steps by exact label, an observation rubric (baseline, expected, fail if, inconclusive if), cleanup and its check, with negative cases for each feature's gates and harmful controls - into e2e/TESTCASES.md. Use as step 4 of app-e2e, when asked to write or plan test cases, or when e2e cases are flaky, pass by accident, or leave data behind.
 ---
 
 # Write the test cases
@@ -19,18 +19,27 @@ Feature: F3 · Type: happy
 Covers: R7 (C14)
 Tier: core · Depth: screen
 Run mode: phone
+Changes: data
+Preconditions: "My skills" is open; searching "e2e-timer" finds nothing.
 Steps:
 1. Tap "New skill", name it "e2e-timer", tap "Save".
+Baseline: searching "e2e-timer" in "My skills" shows no result.
 Expected: "e2e-timer" is listed under "My skills".
+Fail if: no "e2e-timer" row, or two of them.
+Inconclusive if: "e2e-timer" was already listed before "Save", or "My skills" did not load.
 Cleanup: delete e2e-timer.
+Cleanup check: searching "e2e-timer" in "My skills" shows no result.
 
 ### TC-12a · P0 · Use a skill with a blank: the prompt lands in the composer, not sent
 Feature: F3 · Type: happy
 Covers: R8 (C17, C18), R8.f1 (C18)
 Tier: core · Depth: elsewhere
 Run mode: phone
+Changes: view
 Needs: TC-12 (makes e2e-timer)
-Start: Chat, a new empty session.
+Preconditions:
+- Chat, a new empty session: the composer is empty.
+- "e2e-timer" is in "My skills".
 Steps:
 1. Tap the Skills tab (`content_description` "Skills"), then "My skills".
 2. Tap "Search my skills", type "e2e-tim", tap "e2e-timer".
@@ -38,6 +47,8 @@ Steps:
 Expected:
 - The composer shows "Open Clock and set a timer for 1 minutes".
 - No "Working" row: nothing was sent.
+Fail if: the composer is empty or shows "{minutes}", or a "Working" row appears.
+Inconclusive if: "e2e-timer" was not in "My skills", or the composer was not empty at the start.
 Cleanup: clear the composer.
 
 ### TC-00 · P1 · Remove every e2e-... skill an earlier run left
@@ -111,6 +122,29 @@ Steps:
   give that failure a case or a `- Gap:` line.
 - Expected lines are outcomes on the screen or in the app, exact words in quotes. Not how it got
   there, and nothing that changes with the screen or the clock.
+
+## Preconditions, the observation rubric and cleanup
+
+Every case but a setup case has these lines; `e2e report` lists a missing one as a problem.
+
+- `Preconditions:` what must be true before step 1: the screen it starts on, the account, the items
+  it needs. On the line, or as a list right under an empty `Preconditions:` line. `Start:` is its
+  old name and is still read; a case has one or the other. `Needs:` stays its own line.
+- `Changes:` the most lasting thing the case changes, across its steps and cleanup: `none` (it only
+  reads), `view` (a screen, a search, a sheet: nothing is saved), `data` (it saves, deletes or
+  changes a setting, even if its cleanup undoes it), or `unsure`. A `data` or `unsure` case has a
+  `Cleanup:` and a `Cleanup check:` line; a `none` case has no `Cleanup:`.
+- `Baseline:` what to read before step 1 that the Expected lines are compared with: the list
+  without the item, the setting's value. Leave it out only when the claim needs no before and
+  after, and leaving it out cannot let a broken app pass.
+- `Expected:` the pass condition, as above.
+- `Fail if:` a reading that contradicts Expected while the case itself ran as written: the wrong
+  item, two of them, the old value, an empty result. Not "the screen did not load".
+- `Inconclusive if:` when the run cannot judge the claim: a precondition was not met, the baseline
+  could not be read or already showed the result, the case reached the wrong item or screen. The
+  run reports it as not run (environment), never as fail.
+- `Cleanup check:` what shows the cleanup worked: the item is gone, the value is back. It checks
+  the reset, not the feature.
 
 ## Widen: variations and failure paths
 

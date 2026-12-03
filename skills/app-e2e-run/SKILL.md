@@ -40,7 +40,11 @@ follow its steps. Run the setup cases and each case's `Needs:` before the cases 
 wherever they sit in the file.
 1. Put the app in the case's start state: `open_app`, then Back to its first screen. If Back does
    not get there, `adb` `shell am force-stop <package>` (the app under test, never
-   com.codedroid.agent) and `open_app` again.
+   com.codedroid.agent) and `open_app` again. Then check each line of its `Preconditions:`
+   (`Start:` in older files) on the screen, and read what its `Baseline:` names before step 1
+   (save `<case>-before.png` when it is visual). A precondition that does not hold, or a baseline
+   that already shows the result, is the case's `Inconclusive if:`: report it `not run`
+   (environment) with what you saw, and do not run its steps.
 2. A case that has `e2e/flows/<case>.yaml` from an earlier run: `run_flow` it first; when it
    passes, check the Expected lines on the screen it leaves and move on; when it fails, drive the
    rest by hand from the step it names, then record the case again from its start state.
@@ -60,7 +64,9 @@ wherever they sit in the file.
    leaves the screen. It covers the tab bar, so hide it before tapping a tab.
 5. Check each Expected line on `get_screen`, or `take_screenshot` for anything visual. A message
    that shows for a moment (a snackbar, a toast) is read with `get_screen` right after the step
-   that shows it: `wait_for` can miss it.
+   that shows it: `wait_for` can miss it. Judge by the case's rubric: every Expected line holds is
+   `pass`; a `Fail if:` reading is `fail`; an `Inconclusive if:` condition is `not run`
+   (environment) with that condition in Notes, never `fail`.
 6. When the case passed by hand, `record_stop` with `save_to` `e2e/flows/<case>.yaml` (the
    remote connector has no recording: skip this). A flow with a `codedroidTask` step runs only in
    CodeDroid; the others run in Maestro too. Commit the flows with the report.
@@ -72,8 +78,9 @@ wherever they sit in the file.
    the path, pull into the temp directory and move the file with your file tools.
    Without adb, describe the screen.
    A case with two states to show (before and after) saves one each: `<case>-<state>.png`.
-8. Run the cleanup even after a failure, then `adb` `logcat -d -b crash`: a new line for the app
-   fails the case. For apps that play media, check nothing is left: `adb` `shell dumpsys
+8. Run the cleanup even after a failure, then check its `Cleanup check:` on the screen. A check
+   that does not hold goes in the case's Notes, and you put that state back before any later case
+   that starts from it. Then `adb` `logcat -d -b crash`: a new line for the app fails the case. For apps that play media, check nothing is left: `adb` `shell dumpsys
    media_session`, and `shell dumpsys notification | grep "NotificationRecord(.*pkg=<package>"`
    (a bare grep also matches the notification archive).
 

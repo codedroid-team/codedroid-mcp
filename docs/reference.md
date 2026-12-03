@@ -399,7 +399,11 @@ brackets counts every control in that requirement's `Caps:`, also when the entry
 (`R1.f2`); write the controls in brackets (`R1.f2 (C4)`) to count fewer. A gap is never counted as
 covered; the quality pages list it under "Acknowledged gaps". A case with `Type: setup` needs only
 its `Run mode:` line and is counted apart. Every case has a `Feature:` line (`Feature: all` for a
-setup case), and every case but a setup case an `Expected:` line. A numbered case (`TC-12a`) is for
+setup case), and every case but a setup case an `Expected:` line, a `Preconditions:` line (`Start:`
+is its old name; an empty one needs a list right under it), a `Changes:` line (`none`, `view`,
+`data` or `unsure`), a `Fail if:` line and an `Inconclusive if:` line; `Baseline:` is optional. A
+`data` or `unsure` case has a `Cleanup:` and a `Cleanup check:` line, a `none` case has no
+`Cleanup:`, and a `Cleanup check:` needs a `Cleanup:`. A numbered case (`TC-12a`) is for
 the journey of that number, which must be in `CUJs.md`, and its `Feature:` is that journey's feature;
 a bug case `TC-B<n>` is for none. A manual case or journey has a `Why manual:` line with a reason. A
 line right under `Covers:` that is indented or starts with `R<n>` is a wrapped `Covers:` line: a
