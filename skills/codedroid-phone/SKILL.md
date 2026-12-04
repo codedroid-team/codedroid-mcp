@@ -123,6 +123,7 @@ depend on each other fail with `not_found`.
 | `codedroid_status`, `codedroid_setup_phone` | Local bridge only: the pairing's state and what to fix; set the phones on adb up over USB |
 | `batch` | Local bridge only: up to 20 screen steps (`tap`, `type_text`, `wait_for`, `get_screen`...) in one call with the phone held; stops at the first failure (`stop_on_error`). For a sequence you already know, never for exploring |
 | `record_start`, `record_stop`, `run_flow` | Local bridge only: record what you do as a Maestro flow, and replay a flow with no model in the loop (below) |
+| `save_e2e_tests` | Local bridge only: put an e2e suite's approved phone cases on the phone as private test skills, one per case, to run from the phone alone. It sends them to the phone's `save_tests`, which only adds: a case already there is skipped |
 <!-- /directory:omit -->
 
 <!-- directory:omit -->

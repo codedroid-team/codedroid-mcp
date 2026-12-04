@@ -513,5 +513,44 @@
       "readOnlyHint": false
     },
     "title": "Answer a task"
+  },
+  {
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "object",
+          "properties": {"package": {"type": "string"}, "name": {"type": "string"}},
+          "required": ["package", "name"]
+        },
+        "source": {"type": "string"},
+        "tests": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {"type": "string"},
+              "name": {"type": "string"},
+              "description": {"type": "string"},
+              "prompt": {"type": "string"},
+              "expected": {"type": "string"}
+            },
+            "required": ["key", "name", "description", "prompt", "expected"]
+          }
+        }
+      },
+      "required": ["app", "source", "tests"]
+    },
+    "name": "save_tests",
+    "description": "Save test cases from a computer's e2e suite as private test skills in the signed-in account, one per case. Create-only: a case whose key is already saved for the app is skipped.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "title": "Save tests as skills",
+      "destructiveHint": false,
+      "readOnlyHint": false
+    },
+    "title": "Save tests as skills"
   }
 ]}

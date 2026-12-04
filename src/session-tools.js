@@ -17,6 +17,7 @@ import { createHash } from "crypto";
 import fs from "fs";
 import path from "path";
 import { confinedFile } from "./adb-tool.js";
+import { saveE2eTestsTool } from "./e2e-save-tests.js";
 import { FlowError, Recorder, parseFlow, runFlow, textOf } from "./flow.js";
 import { describeHost, deviceKey } from "./host.js";
 import { DEVICE_SCHEMA } from "./phones.js";
@@ -400,5 +401,5 @@ export function createSessionTools({ phones, cwd = null, flowJobs = new Map() })
     },
   };
 
-  return { shapeTool, interceptCall: handle, releaseHeld, track, localTools: [batch, recordStart, recordStop, runFlowTool] };
+  return { shapeTool, interceptCall: handle, releaseHeld, track, localTools: [batch, recordStart, recordStop, runFlowTool, saveE2eTestsTool({ phones, cwd })] };
 }

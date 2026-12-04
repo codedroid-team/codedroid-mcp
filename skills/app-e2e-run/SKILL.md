@@ -142,6 +142,14 @@ from before these formats" first. Never rewrite approved documents at the end of
 It writes `REPORT.html` beside the report and refreshes `QUALITY.html`; never edit those, and
 commit them with the report. Give the user the path of `REPORT.html`.
 
+Then offer once, only when the local bridge has `save_e2e_tests` and the cases include phone cases
+the verifier approved (no `Needs:`, no adb): "Save the N phone cases to <phone> as test skills, to
+run from the phone alone?" On yes, call `save_e2e_tests` with the e2e folder, the app's package and
+the phone's `device`, and show its reply: what was created, what was skipped and why. It only adds:
+a case already on the phone stays as it is, so to save a changed case, the user deletes it in the
+app first. The remote connector has no such tool: do not offer it there. A saved test judges its own
+run, so it is a quick check on the phone, not a replacement for this report.
+
 ## Never
 
 - Force-stop, clear, uninstall or `am instrument` com.codedroid.agent: it switches CodeDroid off.

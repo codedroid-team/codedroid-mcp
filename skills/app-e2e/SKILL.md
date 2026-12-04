@@ -36,7 +36,9 @@ writing it, run the command once more so the pages match.
 
 Once `e2e/` exists, the everyday jobs have their own skills: app-e2e-rerun (run some cases: by id,
 CUJ, priority, last failures, a change; a flaky check; two builds), app-e2e-bug (a case that
-reproduces a bug) and app-e2e-maintain (update cases after the app changes; coverage gaps). The codedroid-phone skill
+reproduces a bug) and app-e2e-maintain (update cases after the app changes; coverage gaps). `save_e2e_tests`
+puts the approved phone cases on the phone as test skills to run from the phone alone: app-e2e-run
+offers it after a run. The codedroid-phone skill
 covers driving the phone; read it first if you have not.
 
 ## Where everything lives
