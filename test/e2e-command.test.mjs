@@ -238,7 +238,7 @@ assert.ok(out.includes(`and ${total - 20} more: see ${many}/QUALITY.md`), r.stdo
 
 // At exactly 20 problems all are listed; at 21 the summary per kind comes first and one is left for the page.
 for (const k of [20, 21]) {
-  const d = copy((x) => fs.appendFileSync(path.join(x, "TESTCASES.md"), Array.from({ length: k }, (_, i) => `\n### TC-1x${String.fromCharCode(97 + i)} · P1 · Extra\nFeature: F1 · Type: happy\nCovers: R1\nTier: core · Depth: screen\nExpected: x\n`).join("")));
+  const d = copy((x) => fs.appendFileSync(path.join(x, "TESTCASES.md"), Array.from({ length: k }, (_, i) => `\n### TC-1x${String.fromCharCode(97 + i)} · P1 · Extra\nFeature: F1 · Type: happy\nCovers: R1\nTier: core · Depth: screen\nExpected: x\nChanges: none\nPreconditions: x\nFail if: x\nInconclusive if: x\n`).join("")));
   assert.equal(readE2e(d).problems.length, k);
   const o = run("report", d).stdout.split("\n");
   assert.equal(o.find((l) => l.endsWith("problems:")), `${k} problems:`);
