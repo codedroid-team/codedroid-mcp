@@ -114,19 +114,24 @@ export class CastSource {
   }
 
   /**
-   * [listener](packet, event) gets everything from now on, after what it needs to show the next
-   * frame: the mode, the size, and the codec config and frames since the last key frame (or the
-   * last picture). Returns the function that unsubscribes.
+   * What [listener] needs to show the next frame: the mode, the size, and the codec config and
+   * frames since the last key frame (or the last picture). False when that holds no picture.
    */
-  subscribe(listener) {
+  replay(listener) {
     listener(JSON.stringify({ type: "mode", mode: this.mode }), { type: "mode" });
     if (this._session) listener(this._session, { type: "session" });
     if (this.mode === "jpeg") {
       if (this._lastJpeg) listener(this._lastJpeg, { type: "jpeg" });
-    } else {
-      if (this._config) listener(this._config, { type: "packet", config: true });
-      for (const framed of this._gop) listener(framed, { type: "packet", keyFrame: framed === this._gop[0] });
+      return !!this._lastJpeg;
     }
+    if (this._config) listener(this._config, { type: "packet", config: true });
+    for (const framed of this._gop) listener(framed, { type: "packet", keyFrame: framed === this._gop[0] });
+    return !!(this._config && this._gop.length);
+  }
+
+  /** [listener](packet, event) gets everything from now on, after replay(). Returns the function that unsubscribes. */
+  subscribe(listener) {
+    this.replay(listener);
     this._listeners.add(listener);
     return () => this._listeners.delete(listener);
   }
