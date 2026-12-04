@@ -1,5 +1,6 @@
 // save_e2e_tests: an e2e suite's phone cases, sent to the phone's save_tests tool as private test skills.
 import os from "node:os";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { confinedFile } from "./adb-tool.js";
 import { readE2e } from "./e2e-model.js";
 import { textOf } from "./flow.js";
@@ -9,6 +10,7 @@ const PER_CALL = 20;
 const FIELD = /^(Start|Steps|Expected|Cleanup):\s*(.*)$/;
 const OTHER_FIELD = /^(Feature|Covers|Tier|Depth|Needs|Run mode|Why manual|Retired):/;
 const MAX = { prompt: 10_000, expected: 2_000, expectedLines: 20 };
+const CALL_TIMEOUT_MS = 120_000;
 const OLD_APP = /No tool named save_tests/;
 
 const cut = (s, n) => Array.from(s).slice(0, n).join("");
@@ -63,12 +65,10 @@ Check each expected line against what you saw. If any expected line did not hold
   };
 }
 
-/** The phone's label for [pkg] from list_apps, or the package. Reads "<label> (<package>)" lines. */
+/** The phone's label for [pkg] from list_apps: one "<label>  <package>" line per app (two spaces). Else the package. */
 async function appName(call, pkg) {
-  const reply = textOf(await call("list_apps", { query: pkg }));
-  const line = reply.split("\n").find((l) => l.includes(pkg));
-  const label = line?.slice(0, line.indexOf(pkg)).replace(/[\s([\-–:|"]+$/, "").replace(/^[\s\-*"]+/, "");
-  return label || pkg;
+  const line = textOf(await call("list_apps", { query: pkg })).split("\n").find((l) => l.endsWith(`  ${pkg}`));
+  return line?.slice(0, -pkg.length - 2).trim() || pkg;
 }
 
 /** Sends one save_tests call; a transport failure is sent again once (the phone skips keys it already has). */
@@ -82,7 +82,7 @@ async function send(call, args) {
   }
 }
 
-export async function saveE2eTests({ dir, package: pkg, app_name, device } = {}, { phones, cwd = null, now = new Date(), computer = os.hostname() }) {
+export async function saveE2eTests({ dir, package: pkg, app_name, device } = {}, { phones, cwd = null, meta, now = new Date(), computer = os.hostname() }) {
   if (!dir || !pkg) return failure("save_e2e_tests: dir and package are required.");
   if (device === "any") return failure("save_e2e_tests: name one phone: device \"any\" is not allowed.");
   let model;
@@ -104,7 +104,8 @@ export async function saveE2eTests({ dir, package: pkg, app_name, device } = {},
   let stop = null;
   if (eligible.length) {
     try {
-      await phones.withPhone(device, async ({ call }) => {
+      await (async () => {
+        const call = async (name, args) => phones.request({ method: "tools/call", params: { name, arguments: { ...args, device }, ...(meta ? { _meta: meta } : {}) } }, CallToolResultSchema, { timeout: CALL_TIMEOUT_MS });
         app = { package: pkg, name: cut(clean(app_name || (await appName(call, pkg))), 40) || pkg };
         const tests = [];
         for (const tc of eligible) {
@@ -125,7 +126,7 @@ export async function saveE2eTests({ dir, package: pkg, app_name, device } = {},
           total.skipped_existing.push(...r.skipped_existing);
           total.failed.push(...r.failed);
         }
-      });
+      })();
     } catch (e) {
       stop = `save_e2e_tests: ${e.message}`;
     }
@@ -153,5 +154,5 @@ export const saveE2eTestsTool = ({ phones, cwd }) => ({
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
-  handler: (args = {}) => saveE2eTests(args, { phones, cwd }),
+  handler: (args = {}, { meta } = {}) => saveE2eTests(args, { phones, cwd, meta }),
 });

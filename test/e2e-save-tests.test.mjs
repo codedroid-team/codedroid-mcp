@@ -40,18 +40,21 @@ function suite(name, cases) {
   return dir;
 }
 
-/** A phones whose withPhone hands [call] a fake phone: [reply](name, args, n) answers each call. */
+/** A phones whose request is the fake phone's: [reply](name, args, n) answers each call. */
 function fakePhones(reply) {
   const calls = [];
   return {
     calls,
-    async withPhone(device, fn) {
-      return fn({ call: async (name, args) => { calls.push({ name, args, device }); return reply(name, args, calls.length); } });
+    async request({ method, params }) {
+      assert.equal(method, "tools/call");
+      const { device, ...args } = params.arguments;
+      calls.push({ name: params.name, args, device });
+      return reply(params.name, args, calls.length);
     },
   };
 }
 const saved = (args) => ({ content: [{ type: "text", text: JSON.stringify({ created: args.tests.map((t) => t.key), skipped_existing: [], failed: [] }) }] });
-const phoneOk = (name, args) => (name === "list_apps" ? { content: [{ type: "text", text: "Notes (com.example.notes)" }] } : saved(args));
+const phoneOk = (name, args) => (name === "list_apps" ? { content: [{ type: "text", text: "Calendar Notes  com.example.notes.pro\nMy Notes  com.example.notes\nOther  com.other" }] } : saved(args));
 const save = (dir, phones, extra = {}) => saveE2eTests({ dir, package: "com.example.notes", device: "S23", ...extra }, { phones, cwd: null });
 
 // One case of each kind: eligible, and one per skip reason.
@@ -77,16 +80,16 @@ const kinds = suite("kinds", [
   assert.equal(send.length, 1);
   assert.equal(send[0].device, "S23");
   const { app, source, tests } = send[0].args;
-  assert.deepEqual(app, { package: "com.example.notes", name: "Notes" }, "name from list_apps");
+  assert.deepEqual(app, { package: "com.example.notes", name: "My Notes" }, "name from list_apps");
   assert.match(source, /^e2e suite from .+ on \d{4}-\d{2}-\d{2}$/);
   assert.deepEqual(tests.map((t) => t.key), ["TC-1", "TC-2", "TC-3"]);
   assert.equal(tests[0].name, "TC-1 · Eligible with start");
-  assert.match(tests[0].prompt, /on Notes \(package com\.example\.notes\)/);
+  assert.match(tests[0].prompt, /on My Notes \(package com\.example\.notes\)/);
   assert.match(tests[0].prompt, /Start: a fresh install\.\nSteps:\n1\. Tap "New"\.\nExpected:\nthe title is in the list\.\nThen clean up: delete the note\./);
   assert.equal(tests[0].expected, "the title is in the list.");
   assert.match(tests[0].description, /^F1 · P1 · Self-judged/);
   assert.match(tests[0].description, /Saved by .+ from an e2e suite on \d{4}-\d{2}-\d{2}\.$/);
-  assert.match(tests[1].prompt, /Start: Open Notes from the launcher\./);
+  assert.match(tests[1].prompt, /Start: Open My Notes from the launcher\./);
   assert.match(tests[1].prompt, /Then clean up: nothing/);
   assert.equal(tests[1].expected, "- Step 1: \"A\" shows.\n- \"B\" is gone.");
   for (const t of tests) for (const f of ["name", "description", "prompt", "expected"]) assert.ok(!/\{\{|\}\}/.test(t[f]), `${t.key} ${f} has a brace pair`);
@@ -99,7 +102,7 @@ const kinds = suite("kinds", [
   await save(kinds, phones, { app_name: "Mine" });
   assert.deepEqual(phones.calls.map((c) => c.name), ["save_tests"]);
   assert.equal(phones.calls[0].args.app.name, "Mine");
-  const none = fakePhones((n, a) => (n === "list_apps" ? { content: [{ type: "text", text: "no apps" }] } : saved(a)));
+  const none = fakePhones((n, a) => (n === "list_apps" ? { content: [{ type: "text", text: "No launchable app matches \"com.example.notes\"." }] } : saved(a)));
   await save(kinds, none);
   assert.equal(none.calls.at(-1).args.app.name, "com.example.notes");
   const long = fakePhones(phoneOk);
