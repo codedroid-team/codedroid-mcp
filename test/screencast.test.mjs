@@ -19,7 +19,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import WebSocket from "ws";
 import { scrollGesture, thinPoints } from "../src/relay-cast.js";
 import { ScreencastHub, createScreencastTool, pageInput, parseDevicesLong, textMessages } from "../src/screencast.js";
-import { CODEC_H264, framePacket, keyMessage, sessionPacket, touchMessage } from "../src/scrcpy-stream.js";
+import { CODEC_H264, framePacket, keyMessage, resetVideoMessage, sessionPacket, touchMessage } from "../src/scrcpy-stream.js";
 
 // ---------------------------------------------------------------- a fake phone with scrcpy-server
 
@@ -188,6 +188,7 @@ try {
   assert.equal(pageInput({ type: "text", text: "x".repeat(1001) }), null);
   assert.equal(pageInput({ type: "scroll", x: 0.5, y: 0.5, dx: 0, dy: Infinity }), null);
   assert.equal(pageInput("tap"), null);
+  assert.deepEqual(pageInput({ type: "sync" }), { type: "sync" }, "a page whose decoder failed asks for a key frame");
   // Text over adb: printable ASCII typed in pieces of at most 300 bytes, anything else pasted.
   assert.deepEqual(textMessages("a".repeat(301)).map((m) => [m[0], m.readUInt32BE(1)]), [[1, 300], [1, 1]]);
   assert.equal(textMessages("héllo")[0][0], 9, "pasted through the clipboard");
@@ -273,6 +274,24 @@ try {
   ]);
   for (let i = 0; i < 50 && fake.control.length < expected.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(fake.control, expected, "a tap, Back and the text, and nothing for what was malformed");
+  // A page whose decoder failed asks to start over: it gets what a new viewer gets, from what the
+  // hub keeps, and the phone is not bothered.
+  const replayed = packetsOf(late, 5);
+  late.send(JSON.stringify({ type: "sync" }));
+  assert.deepEqual(await replayed, ["session", "config", "key", "delta", "delta"]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(fake.control, expected, "no reset while the hub has the group since the key frame");
+  // With nothing kept (a new session, its key frame not here yet), scrcpy-server resets the capture,
+  // once however often it is asked.
+  fake.send(sessionPacket({ width: 576, height: 1280 }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  late.send(JSON.stringify({ type: "sync" }));
+  late.send(JSON.stringify({ type: "sync" }));
+  const reset = Buffer.concat([expected, resetVideoMessage()]);
+  for (let i = 0; i < 50 && fake.control.length < reset.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(fake.control, reset, "one reset (type 17, no payload) for two asks in a row");
+  fake.send(Buffer.concat([framePacket({ config: true, keyFrame: false, pts: 0, data: CONFIG }), fake.frame(true)]));
   // A new key frame starts the group over: the next late viewer gets only it.
   fake.send(fake.frame(true));
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -413,10 +432,11 @@ try {
 
 /**
  * CodeDroid's side of a cast's own link: the hidden cast tools, the frames as notifications, the
- * acknowledgements kept. [tools] false: a CodeDroid from before casts.
+ * acknowledgements kept. [tools] false: a CodeDroid from before casts. Home takes [slowMs] to
+ * answer; with [muted] set, nothing it sends arrives (a dead link).
  */
 function fakeCodeDroid({ tools = true } = {}) {
-  const phone = { calls: [], acks: [], server: null };
+  const phone = { calls: [], acks: [], server: null, slowMs: 0, muted: false };
   const server = new Server({ name: "codedroid", version: "test" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -434,6 +454,7 @@ function fakeCodeDroid({ tools = true } = {}) {
       return { ...answer({ error: "locked", message: "The device is locked.", hint: "Ask the user to unlock the device." }), isError: true };
     }
     if (name === "cast_video") return answer({ video: "asking" });
+    if (name === "cast_input" && args.type === "key" && args.key === "home") await new Promise((resolve) => setTimeout(resolve, phone.slowMs));
     return answer({});
   });
   server.fallbackNotificationHandler = async (notification) => {
@@ -443,6 +464,8 @@ function fakeCodeDroid({ tools = true } = {}) {
   phone.say = (params) => server.notification({ method: "notifications/codedroid/cast", params: { cast: "c1", ...params } }).catch(() => {});
   phone.open = async () => {
     const [bridgeSide, phoneSide] = InMemoryTransport.createLinkedPair();
+    const send = phoneSide.send.bind(phoneSide);
+    phoneSide.send = async (message, options) => (phone.muted ? undefined : send(message, options));
     await server.connect(phoneSide);
     phone.closed = new Promise((resolve) => (phoneSide.onclose = resolve));
     return bridgeSide;
@@ -468,7 +491,8 @@ async function relayCasts() {
   assert.deepEqual([thin[0], thin[199]], [long[0], long[449]]);
 
   let phone = fakeCodeDroid();
-  const relayHub = new ScreencastHub({ phones, adb: null, openPhone: () => phone.open(), idleMs: 60_000 });
+  const timing = { staleInputMs: 300, quietMs: 150, pingTimeoutMs: 150, checkMs: 50 };
+  const relayHub = new ScreencastHub({ phones, adb: null, openPhone: () => phone.open(), idleMs: 60_000, relayTiming: timing });
   relayHub.baseUrl = hub.baseUrl;
   const relayTool = createScreencastTool(relayHub);
   // The hub serves its own pages: route this one's through the test server too.
@@ -520,10 +544,35 @@ async function relayCasts() {
     assert.deepEqual(inputs.slice(1), [{ type: "text", text: "hello" }, { type: "key", key: "recents" }]);
     assert.equal(said.find((m) => m.type === "notice").message, "The device is locked. Ask the user to unlock the device.");
 
+    // Input that waited behind a slow answer past staleInputMs is dropped and said once; later input goes.
+    phone.slowMs = 500;
+    const inputsBefore = phone.calls.filter((c) => c.name === "cast_input").length;
+    const noticesBefore = said.filter((m) => m.type === "notice").length;
+    viewer.send(JSON.stringify({ type: "key", key: "home" }));
+    viewer.send(JSON.stringify({ type: "key", key: "back" }));
+    viewer.send(JSON.stringify({ type: "touch", action: "down", x: 0.5, y: 0.5 }));
+    viewer.send(JSON.stringify({ type: "touch", action: "up", x: 0.5, y: 0.5 }));
+    await waitFor(() => said.filter((m) => m.type === "notice").length > noticesBefore, "the dropped input said");
+    assert.match(said.filter((m) => m.type === "notice").at(-1).message, /^Dropped input that waited too long: Pixel 9 \(dev-pixel\) answers slowly\.$/);
+    phone.slowMs = 0;
+    viewer.send(JSON.stringify({ type: "key", key: "enter" }));
+    await waitFor(() => phone.calls.some((c) => c.name === "cast_input" && c.args.key === "enter"), "input after the slow one");
+    assert.deepEqual(
+      phone.calls.filter((c) => c.name === "cast_input").slice(inputsBefore).map((c) => c.args),
+      [{ type: "key", key: "home" }, { type: "key", key: "enter" }],
+      "Back and the tap waited too long: dropped, not replayed late",
+    );
+    assert.equal(said.filter((m) => m.type === "notice").length, noticesBefore + 1, "said once for both");
+
+    // A quiet link that answers its pings stays up.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(relayHub.status().length, 1, "quiet but alive");
+
     // Video: asked on the phone; once accepted the phone switches, and the page follows.
+    const noticesThen = said.filter((m) => m.type === "notice").length;
     viewer.send(JSON.stringify({ type: "video" }));
-    await waitFor(() => said.filter((m) => m.type === "notice").length === 2, "the video notice");
-    assert.match(said.filter((m) => m.type === "notice")[1].message, /tap Start there/);
+    await waitFor(() => said.filter((m) => m.type === "notice").length === noticesThen + 1, "the video notice");
+    assert.match(said.filter((m) => m.type === "notice").at(-1).message, /tap Start there/);
     phone.say({ seq: 3, type: "session", mode: "video", width: 576, height: 1280 });
     phone.say({ seq: 4, type: "video", config: true, key: false, pts: 0, data: CONFIG.toString("base64") });
     phone.say({ seq: 5, type: "video", config: false, key: true, pts: 66_000, data: KEY.toString("base64") });
@@ -533,6 +582,22 @@ async function relayCasts() {
     assert.deepEqual(binary.slice(2).map(kind), ["session", "config", "key"]);
     await waitFor(() => said.some((m) => m.message === "The screen shows a secure window"), "the status");
     await waitFor(() => phone.acks.at(-1).seq === 6, "every frame acknowledged");
+
+    // A page that cannot decode asks to start over: what the hub keeps since the key frame, no call to the phone.
+    const syncs = () => phone.calls.filter((c) => c.name === "cast_sync").length;
+    const syncsBefore = syncs();
+    viewer.send(JSON.stringify({ type: "sync" }));
+    await waitFor(() => binary.length === 8, "the replay");
+    assert.deepEqual(binary.slice(5).map(kind), ["session", "config", "key"]);
+    assert.deepEqual(said.at(-1), { type: "mode", mode: "h264" });
+    // With nothing kept (a new session, before its key frame), the phone is asked: once for asks in a row.
+    phone.say({ seq: 7, type: "session", mode: "video", width: 1280, height: 576 });
+    await waitFor(() => binary.length === 9, "the new session");
+    viewer.send(JSON.stringify({ type: "sync" }));
+    viewer.send(JSON.stringify({ type: "sync" }));
+    await waitFor(() => syncs() === syncsBefore + 1, "the key frame asked for");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(syncs(), syncsBefore + 1, "asks in a row make one");
     const running = relayHub.status()[0];
     assert.equal(running.source, "phone");
     assert.equal(running.mode, "h264");
@@ -542,8 +607,24 @@ async function relayCasts() {
     const ended = closed(viewer);
     phone.say({ type: "ended", reason: "Stopped on the phone." });
     assert.equal((await ended).code, 1001);
+    assert.deepEqual(said.at(-1), { type: "ended", reason: "Stopped on the phone." }, "the page is told why before the socket closes");
     await phone.closed;
     assert.equal(relayHub.status().length, 0);
+
+    // A link that stops answering (half-open, the phone gone) ends the cast: the page is told why.
+    phone = fakeCodeDroid();
+    const quiet = await relayTool.handler({ device: "pixel" });
+    assert.equal(quiet.isError, undefined, quiet.content[0].text);
+    const quietViewer = open(/https?:\/\/\S+/.exec(quiet.content[0].text)[0]);
+    const quietSaid = [];
+    quietViewer.on("message", (data, isBinary) => isBinary || quietSaid.push(JSON.parse(data)));
+    await new Promise((resolve) => quietViewer.on("open", resolve));
+    const gone = closed(quietViewer);
+    phone.muted = true;
+    assert.deepEqual(await gone, { code: 1001, reason: "the screencast ended" });
+    assert.deepEqual(quietSaid.at(-1), { type: "ended", reason: "Pixel 9 (dev-pixel) stopped answering." });
+    assert.equal(relayHub.status().length, 0);
+    await phone.closed;
 
     // A CodeDroid from before casts: told to update, or to use adb.
     phone = fakeCodeDroid({ tools: false });

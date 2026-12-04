@@ -130,7 +130,14 @@ sends screenshots, and the page's Video button asks on the phone: someone taps S
 daemon acknowledges every frame, and the phone keeps only a small window in flight, so a slow link
 drops frames instead of queueing them. While a cast runs the phone shows a notification with Stop.
 The page's input is the computer acting: it runs under this computer's agents' holds, and another
-computer's hold refuses it, as any acting call. The default bit rate is 2 Mbps.
+computer's hold refuses it, as any acting call. Input that waited over 5 s behind a slow answer is
+dropped, with a notice, rather than landing late on a screen that moved on. A link the phone stops
+answering (pinged after 20 s of quiet) ends the cast. The default bit rate is 2 Mbps.
+
+When the page cannot decode (its decoder failed, or a key frame never came), it starts over from
+the codec config and frames since the last key frame, which the daemon keeps for late viewers; only
+with none kept does it ask the phone for a key frame (scrcpy's video reset over adb). The status
+line says why a cast ended, or that the page is recovering, instead of a frozen picture at 0 fps.
 
 One stream per phone serves every viewer. A stream nobody watches for two minutes stops by itself,
 as does one stopped with `action: "stop"` or Ctrl+C in the command that started it; a stream
