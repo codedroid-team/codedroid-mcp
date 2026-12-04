@@ -133,6 +133,7 @@ try {
 const INLINE = [
   ["app-e2e-prd", "`Fails: none in source`", "  Fails: none in source"],
   ["app-e2e-prd", "`Caps: none`", "  Caps: none"],
+  ["app-e2e-run", "the cases table gets a last column `Device` with the phone each case ran on", "| Case | Result | Notes | Device |"],
   ["app-e2e-prd", "`- Non-goal: C40, C41 · why`", "- Non-goal: C40, C41 · why"],
   ["app-e2e-prd", "`- R9 · The list keeps its order after a restart?`", "- R9 · The list keeps its order after a restart?"],
   ["app-e2e-maintain", "`- Non-goal: C<n> · reason`", "- Non-goal: C42 · reason"],
@@ -252,7 +253,7 @@ Covers: R7 (C9)
 - Gap: R9 · reason
 - Gap: R3.f2 · the phone must be offline
 `,
-  "reports/2026-01-01/REPORT.md": "| Case | Result | Notes |\n| --- | --- | --- |\n| TC-1a | pass | |\n| TC-2a | not run | needs the previous release |\n",
+  "reports/2026-01-01/REPORT.md": "| Case | Result | Notes | Device |\n| --- | --- | --- | --- |\n| TC-1a | pass | | SM-S911W |\n| TC-2a | not run | needs the previous release | |\n",
   "reports/2026-01-01-bug-TC-1a/REPORT.md": "| Case | Result | Notes |\n| --- | --- | --- |\n| TC-1a | fail | failed both runs |\n",
 };
 const inlineDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "e2e-skill-inline-")), "e2e");
