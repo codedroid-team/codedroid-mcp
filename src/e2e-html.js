@@ -82,7 +82,7 @@ function section(model, name, line, drop) {
     if (/^\s*```/.test(t)) fence = !fence;
     else if (!fence && /^#{1,3} /.test(t)) break;
     else if (!fence && drop.test(t)) continue;
-    out.push(fence || /^\s*```/.test(t) ? t : t.replace(/^(Start|Steps|Expected|Cleanup|User action):/, "\n**$1:**"));
+    out.push(fence || /^\s*```/.test(t) ? t : t.replace(/^(Start|Preconditions|Changes|Steps|Baseline|Expected|Fail if|Inconclusive if|Cleanup check|Cleanup|User action):/, "\n**$1:**"));
   }
   return md(out.join("\n"), { base: 3 });
 }

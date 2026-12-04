@@ -35,7 +35,9 @@ Number it after the CUJ it belongs to (or `TC-B<n>` when none fits), title it wi
 that should hold, not the bug ("Delete a skill from search leaves the list correct"), and add a
 line `Bug: <link or one line>`. The Expected lines state the correct behavior, so the case fails
 now and passes once fixed. Everything it creates is named `e2e-...` and removed in its cleanup.
-`Covers:`, `Tier:` with `Depth:`, and `Run mode:` as app-e2e-testcases says. `Covers:` names the
+`Covers:`, `Tier:` with `Depth:`, `Run mode:`, and the preconditions, rubric and cleanup lines
+(`Preconditions:`, `Changes:`, `Baseline:`, `Fail if:`, `Inconclusive if:`, `Cleanup check:`) as
+app-e2e-testcases says; its `Fail if:` is the wrong behavior the bug shows. `Covers:` names the
 requirement or failure the bug breaks. If none fits, add one to `PRD.md` first (with its Caps,
 Proof and Fails; a failure gets its `R<n>.f<m>` line) and cover that. A `TC-B<n>` case's
 `Feature:` is the feature of the requirement it covers. If `TESTCASES.md` is approved,

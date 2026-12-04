@@ -133,7 +133,7 @@ try {
 const INLINE = [
   ["app-e2e-prd", "`Fails: none in source`", "  Fails: none in source"],
   ["app-e2e-prd", "`Caps: none`", "  Caps: none"],
-  ["app-e2e-run", "the cases table gets a last column `Device` with the phone each case ran on", "| Case | Result | Notes | Device |"],
+  ["app-e2e-run", "the cases table gets a last column `Device` with the device each case ran on", "| Case | Result | Notes | Device |"],
   ["app-e2e-prd", "`- Non-goal: C40, C41 · why`", "- Non-goal: C40, C41 · why"],
   ["app-e2e-prd", "`- R9 · The list keeps its order after a restart?`", "- R9 · The list keeps its order after a restart?"],
   ["app-e2e-maintain", "`- Non-goal: C<n> · reason`", "- Non-goal: C42 · reason"],
@@ -214,6 +214,10 @@ Covers: R3 (C1)
 Tier: core · Depth: screen
 Run mode: phone
 Expected: the note is in the list.
+Changes: none
+Preconditions: x
+Fail if: x
+Inconclusive if: x
 
 ### TC-1b · P0 · An empty title cannot be saved
 Feature: F1 · Type: negative
@@ -221,6 +225,10 @@ Covers: R3.f1 (C1)
 Tier: edge · Depth: screen
 Run mode: phone
 Expected: "Save" stays disabled.
+Changes: none
+Preconditions: x
+Fail if: x
+Inconclusive if: x
 
 ### TC-1c · P0 · Saving with no connection
 Feature: F1 · Type: negative
@@ -229,6 +237,10 @@ Tier: edge · Depth: screen
 Run mode: manual
 Why manual: the phone must be offline
 Expected: "Couldn't save".
+Changes: none
+Preconditions: x
+Fail if: x
+Inconclusive if: x
 
 ### TC-2a · P1 · An upgrade keeps the order
 Feature: F1 · Type: happy
@@ -237,6 +249,10 @@ Tier: core · Depth: screen
 Run mode: manual
 Why manual: needs the previous release
 Expected: the order is kept.
+Changes: none
+Preconditions: x
+Fail if: x
+Inconclusive if: x
 
 ### TC-00 · P1 · Remove leftovers
 Feature: all · Type: setup
