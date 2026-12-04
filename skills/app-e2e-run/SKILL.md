@@ -36,25 +36,58 @@ report which checks adb would have made.
 ## Several devices
 
 With two or more devices `available` in `codedroid_devices`, the cases can run on them at once,
-one worker agent per device. Split only when the user wants it and the groups share no data:
+one subagent per device. Do it only when all of these hold; otherwise run on one device, as the
+rest of this skill says, and tell the user why:
+- you can start subagents;
+- the user said which devices to use;
+- each device is signed in to its own app account, or the app keeps its data on the device only.
+  Two devices on one account run on one device: the setup case that removes every `e2e-...` item
+  would delete the other device's items mid-case, and counts, sorting and space used change under
+  the other device's checks.
 
-- Give each device its own app account, or split by feature so no two devices touch the same
-  items. Two devices on one account break each other's checks. A case and every case it
-  `Needs:` stay on one device. Setup and cleanup cases run on every device.
-- Assign each worker one device by its id. On the local bridge, subagents of one session share
-  that session's hold: a subagent's `claim_device` on a device another subagent holds succeeds
-  with `yours: true`, and both then drive the same screen. Never let workers pick with `"any"`.
-  Separate agent processes (another session, `claude -p`) get holds of their own and see `in_use`.
-- Before handing devices out, `release_device` every one you touched: your first action on a
-  device holds it for 5 minutes.
-- Each worker: `claim_device` its device first, passes `device` on every call and `-s <serial>` on
-  every `adb`, saves its screenshots into the same report folder, and returns its rows to you.
-  You write the one `REPORT.md`.
-- Devices differ in screen size, orientation and Android version, and cases are often written on
-  one of them. A case that fails on one device only: run it on the other before you judge it. A
-  control that `get_screen` lists on one device and not on another, while it shows in a
-  screenshot, is hidden by the app itself (`adb shell uiautomator dump` still lists it): the
-  environment, not an app bug.
+On the local bridge, subagents of one session share that session's hold: a subagent's
+`claim_device` on a device another subagent holds succeeds with `yours: true`, and both then drive
+the same screen. So each subagent gets one device by its id, never `"any"`. Separate agent
+processes (another session, `claude -p`) get holds of their own and see `in_use`.
+
+1. Do "Before the run" for every device, each `adb` command with its own `-s <serial>`. Every
+   device has the approved build; one with another build: ask first. One report folder, and one
+   `e2e usage start`. Get the user's OK for task cases now, and the answers to any question a
+   case's task may ask: a subagent cannot ask the user. Then `release_device` every device you
+   touched: your first action on a device holds it for 5 minutes.
+2. Split the cases. A case and every case it `Needs:`, and theirs in turn, go to the same device.
+   Setup and cleanup cases run on every device, setup first. Give each device about the same
+   number of steps.
+3. Start one subagent per device, all at once, each with:
+   - its cases, in the order to run them, and the path of `TESTCASES.md` and `EXPLORE.md`;
+   - the device id, passed as `device` on every CodeDroid tool call; `claim_device` with that id
+     before the first case, and `release_device` when it stops, after the last case or early;
+   - the device's adb serial, passed as `-s <serial>` on every `adb` command;
+   - this skill's "Each case" and "Each failure" sections, and "A run that pauses", to follow; the
+     absolute path of the report folder for its screenshots (flows go to `e2e/flows/` as usual);
+   - the task cases it may run, with their answers; a task question with no answer given makes
+     that case `not run`;
+   - what to return: one row per case with its result, the class of a failure, the step that
+     failed and what the screen showed. It writes no `REPORT.md`.
+4. Write each subagent's rows into `REPORT.md` as it returns, and judge each failure from what
+   its device showed ("Each failure"). Devices differ in screen size, orientation and Android
+   version, and cases are often written on one of them. Run a failed case once more on another
+   device only when the device may be the cause: the screen differs in a way its size or layout
+   could explain, it lacks hardware or a system app the case needs, or you cannot tell. A test
+   bug, or an app finding the subagent saw again on a rerun, is not run on another device. When
+   the other device is free (its subagent has returned), start one retry subagent per free
+   device, all together, with the brief of step 3 for those cases only, their setup cases and
+   `Needs:` chain first, the screenshot saved as `<case>-<model>.png`, and no flow; write the rest
+   of the report meanwhile. If a case passes on the other device, the result stays `fail`, judged
+   on what the failing device showed, environment or app finding, and Notes say which device
+   passed. If it fails there too, judge it as usual. A control that `get_screen` lists on one
+   device and not on another, while it shows in a screenshot, is hidden by the app itself (`adb
+   shell uiautomator dump` still lists it): the environment, not an app bug.
+5. The one `REPORT.md` is yours, written from the rows: the header names every device (model and
+   adb serial), the cases table gets a last column `Device` with the device each case ran on, and
+   Notes say how the cases were split. A setup case that ran on every device is one row, `all` in
+   Device, `pass` only if it passed on every device. Then `e2e usage stop` once, and `e2e report`
+   as below.
 
 ## Each case
 
@@ -144,7 +177,8 @@ cases it did not reach: a dated report folder with no `REPORT.md` is a problem.
   screenshot as a thumbnail linked to the full image:
   `<a href="TC-12a.png"><img src="TC-12a.png" alt="TC-12a" width="300"></a>` (width 120 inside
   a table row). A plain `![TC-12a](TC-12a.png)` shows a phone screenshot at full size.
-- Every case in one table, with exactly these columns; it must be the report's only table that
+- Every case in one table, with exactly these columns (a run on several devices adds `Device`
+  last); it must be the report's only table that
   starts with Case and Result (a failure's own section is prose, or a table with other first
   columns). Result is `pass`, `fail` or `not run`; "passed after N tries" goes in
   Notes, earlier failed attempts are listed under the table with their cause.
