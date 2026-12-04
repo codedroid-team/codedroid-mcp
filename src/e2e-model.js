@@ -13,6 +13,7 @@ const TIERS = ["smoke", "core", "deep", "edge"];
 const MODES = ["phone", "task", "manual"];
 const RUNNABLE = ["phone", "task"];
 const TYPES = ["happy", "negative", "setup"];
+const CHANGES = ["none", "view", "data", "unsure"]; // the most lasting change a case makes
 const RESULTS = ["pass", "fail", "not run"];
 const PRIORITIES = ["P0", "P1", "P2"];
 const SOURCES = ["INVENTORY.md", "PRD.md", "CUJs.md", "TESTCASES.md"];
@@ -319,7 +320,7 @@ export function readE2e(dir) {
       if (hd && (h = t.match(/^### (TC-[A-Za-z0-9]+) · (P\d+) · (.+?)\s*$/))) {
         defined("TESTCASES.md", n, h[1]);
         if (!oneOf(h[2], PRIORITIES)) problem("TESTCASES.md", n, `${h[1]} priority must be ${words(PRIORITIES)}`);
-        tc = { id: h[1], priority: h[2], title: h[3], feature: null, type: null, covers: [], tier: null, depth: null, mode: null, needs: [], retired: null, line: n, lines: [n, 0], has: {} };
+        tc = { id: h[1], priority: h[2], title: h[3], feature: null, type: null, covers: [], tier: null, depth: null, mode: null, changes: null, needs: [], retired: null, line: n, lines: [n, 0], has: {} };
         m.cases.push(tc);
       } else if (hd) {
         const broken = /^TC-/.test(hd.text);
@@ -344,7 +345,25 @@ export function readE2e(dir) {
       else if (tc) {
         // Covers: is one line: an indented line or an R<n> line right under it is a wrapped Covers: line, never read.
         if (tc.has.coversLine === n - 1 && /^(\s+\S|R\d)/.test(t)) problem("TESTCASES.md", n, `${tc.id} Covers: goes on to this line: keep it on one line`);
+        // An empty Preconditions: line needs a list right under it.
+        if (tc.has.preEmpty && t.trim()) {
+          if (!/^\s*([-*+]|\d+[.)])\s/.test(t)) problem("TESTCASES.md", tc.has.preEmpty, `${tc.id} Preconditions: names nothing`);
+          tc.has.preEmpty = 0;
+        }
         if (/^Expected:/.test(t)) tc.has.expected = true;
+        else if ((h = t.match(/^(?:Preconditions|Start):\s*(.*)$/))) {
+          if (tc.has.pre) { problem("TESTCASES.md", n, `${tc.id} has two Preconditions: lines (Start: is its old name)`); continue; }
+          tc.has.pre = true;
+          if (!h[1].trim()) tc.has.preEmpty = n;
+        } else if ((h = t.match(/^Changes:\s*(.*)$/))) {
+          if (again("TESTCASES.md", n, tc.has, "changes", tc.id, "Changes:")) continue;
+          tc.has.changes = true;
+          tc.changes = h[1].trim();
+          if (!oneOf(tc.changes, CHANGES)) problem("TESTCASES.md", n, `Changes must be ${words(CHANGES)}`);
+        } else if ((h = t.match(/^(Baseline|Fail if|Inconclusive if|Cleanup check|Cleanup):/))) {
+          if (again("TESTCASES.md", n, tc.has, h[1], tc.id, `${h[1]}:`)) continue;
+          tc.has[h[1]] = true;
+        }
         else if (/^Why manual:\s*\S/.test(t)) tc.has.why = true;
         else if ((h = t.match(/^Retired:\s*(.*)$/))) {
           tc.retired = h[1].trim();
@@ -415,6 +434,18 @@ export function readE2e(dir) {
         if (!c.has[k]) problem("TESTCASES.md", c.line, `${c.id} has no ${label}`);
       }
       if (c.type !== "setup" && !c.has.expected) problem("TESTCASES.md", c.line, `${c.id} has no Expected: line`);
+      if (c.has.preEmpty) problem("TESTCASES.md", c.has.preEmpty, `${c.id} Preconditions: names nothing`);
+      if (c.type !== "setup") {
+        // The observation rubric (Baseline is optional), then what the case changes decides its cleanup.
+        for (const [k, label] of [["pre", "Preconditions: line"], ["changes", `Changes: line (${words(CHANGES)})`], ["Fail if", "Fail if: line"], ["Inconclusive if", "Inconclusive if: line"]]) {
+          if (!c.has[k]) problem("TESTCASES.md", c.line, `${c.id} has no ${label}`);
+        }
+        if (c.changes === "data" || c.changes === "unsure") {
+          if (!c.has.Cleanup) problem("TESTCASES.md", c.line, `${c.id} changes ${c.changes} and has no Cleanup: line`);
+          if (!c.has["Cleanup check"]) problem("TESTCASES.md", c.line, `${c.id} changes ${c.changes} and has no Cleanup check: line`);
+        } else if (c.has["Cleanup check"] && !c.has.Cleanup) problem("TESTCASES.md", c.line, `${c.id} has a Cleanup check: line and no Cleanup: line`);
+        else if (c.changes === "none" && c.has.Cleanup) problem("TESTCASES.md", c.line, `${c.id} says Changes: none but has a Cleanup: line`);
+      }
       if (c.mode === "manual" && !c.has.why) problem("TESTCASES.md", c.line, WHY_MANUAL(c.id));
       // A numbered case is for its CUJ (TC-12a for CUJ-12; a bug case TC-B1 for none), and has that CUJ's feature.
       const num = c.type !== "setup" && cujsRead && c.id.match(/^TC-(\d+)[A-Za-z]*$/);

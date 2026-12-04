@@ -68,7 +68,10 @@ problems:
 3. Each CUJ's `Proves:` line.
 4. Each case's `Covers:`, `Tier:`, `Depth:` and `Run mode:`, from what its Steps and Expected lines
    actually do. Don't change the steps. A setup case needs only its `Run mode:` line: drop the
-   `Covers:`, `Tier:` and `Depth:` an older file gave it.
+   `Covers:`, `Tier:` and `Depth:` an older file gave it. Then each case's `Preconditions:` (a
+   `Start:` line can stay as it is), `Changes:`, `Baseline:`, `Fail if:`, `Inconclusive if:` and,
+   for a `data` or `unsure` case, `Cleanup check:`, as app-e2e-testcases writes them, from its
+   Steps, Expected and Cleanup lines; keep its Expected lines as they are.
 5. A reason an older file gave for a missing case or a shallow one, in free prose, becomes a
    `- Gap: <ref> · reason` line (`R4`, `R1.f2`, `F1 deep` or `R3 depth`, as app-e2e-testcases writes
    it); a capability the PRD left out on purpose becomes a
