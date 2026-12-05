@@ -12,8 +12,10 @@ a full audit on a device settles those.
 ## 1. Get the code
 
 - App repo: scan `AndroidManifest.xml` (every module's), `res/` and the source. If a build exists,
-  grep the merged manifest under `build/intermediates/merged_manifests/` for the manifest blockers
-  too: a library can add them.
+  grep the merged manifest for the manifest blockers too, since a library can add them. It sits per
+  module and variant: `find . -path '*merged_manifests*' -name AndroidManifest.xml`.
+- Scope is the app's own UI. A keyboard (IME), overlay or accessibility service the app provides to
+  other apps is not its UI: leave it out of every row.
 - APK only: decompile into a new empty folder, `apktool d app.apk -o <dir>/res` for the manifest and
   resources, `jadx -d <dir>/src app.apk` for code. Pull every split (`adb shell pm path <package>`).
 - Note `targetSdkVersion`, the version (`versionName`; "not pinned in repo" when Gradle reads it
@@ -76,9 +78,15 @@ Write "not scanned" for the skipped tiers. LS-U is always scanned.
 
 ### Tier 2: large screen optimized
 
+T2-2 needs every small target, not the first one found. List each tappable element (`clickable`,
+`combinedClickable`, `toggleable`, `OnClickListener`, `android:onClick`) with its size: an explicit
+`size(` / `height(` / `android:layout_height` under 48dp, or text with padding that adds up to less (a
+`labelMedium` line with 8dp above and below is about 32dp). Material `IconButton` and buttons keep 48dp
+unless a smaller `size(` is set on them: that is a `risk`. Report every hit.
+
 | ID | Test point | Fail when | Pass signal |
 |-|-|-|-|
-| T2-2 | Touch targets | icon buttons below 48dp with no padding or `TouchDelegate` | `minHeight` / `minWidth` 48dp, Material `minTouchTargetSize` |
+| T2-2 | Touch targets | any tappable element below 48dp with no padding or `TouchDelegate` making up the rest | `minHeight` / `minWidth` 48dp, Material `minTouchTargetSize` |
 | T2-3 | Custom drawables | custom clickable views not focusable, no focus state | `setFocusable(true)`, `android:state_focused`, `ExploreByTouchHelper` |
 | T2-4 | Arrow and Tab keys | `onKeyDown` eats arrows; custom items `focusable="false"`; no visible focus | `FocusFinder` default, `nextFocus*`, `android:state_focused` or `defaultFocusHighlightEnabled` |
 | T2-5 | Shortcut keys | `dispatchKeyEvent` takes Ctrl+C/V/X/Z/A before the text field; custom `MovementMethod` | framework `EditText` handles them |
