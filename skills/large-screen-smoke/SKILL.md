@@ -12,8 +12,10 @@ a full audit on a device settles those.
 ## 1. Get the code
 
 - App repo: scan `AndroidManifest.xml` (every module's), `res/` and the source. If a build exists,
-  grep the merged manifest under `build/intermediates/merged_manifests/` for the manifest blockers
-  too: a library can add them.
+  grep the merged manifest for the manifest blockers too, since a library can add them. It sits per
+  module and variant: `find . -path '*merged_manifests*' -name AndroidManifest.xml`.
+- Scope is the app's own UI. A keyboard (IME), overlay or accessibility service the app provides to
+  other apps is not its UI: leave it out of every row.
 - APK only: decompile into a new empty folder, `apktool d app.apk -o <dir>/res` for the manifest and
   resources, `jadx -d <dir>/src app.apk` for code. Pull every split (`adb shell pm path <package>`).
 - Note `targetSdkVersion`, the version (`versionName`; "not pinned in repo" when Gradle reads it
@@ -76,18 +78,24 @@ Write "not scanned" for the skipped tiers. LS-U is always scanned.
 
 ### Tier 2: large screen optimized
 
+T2-2 needs every small target, not the first one found. List each tappable element (`clickable`,
+`combinedClickable`, `toggleable`, `OnClickListener`, `android:onClick`) with its size: an explicit
+`size(` / `height(` / `android:layout_height` under 48dp, or text with padding that adds up to less (a
+`labelMedium` line with 8dp above and below is about 32dp). Material `IconButton` and buttons keep 48dp
+unless a smaller `size(` is set on them: that is a `risk`. Report every hit.
+
 | ID | Test point | Fail when | Pass signal |
 |-|-|-|-|
-| T2-2 | Touch targets | icon buttons below 48dp with no padding or `TouchDelegate` | `minHeight` / `minWidth` 48dp, Material `minTouchTargetSize` |
+| T2-2 | Touch targets | any tappable element below 48dp with no padding or `TouchDelegate` making up the rest | `minHeight` / `minWidth` 48dp, Material `minTouchTargetSize` |
 | T2-3 | Custom drawables | custom clickable views not focusable, no focus state | `setFocusable(true)`, `android:state_focused`, `ExploreByTouchHelper` |
 | T2-4 | Arrow and Tab keys | `onKeyDown` eats arrows; custom items `focusable="false"`; no visible focus | `FocusFinder` default, `nextFocus*`, `android:state_focused` or `defaultFocusHighlightEnabled` |
 | T2-5 | Shortcut keys | `dispatchKeyEvent` takes Ctrl+C/V/X/Z/A before the text field; custom `MovementMethod` | framework `EditText` handles them |
 | T2-6 | Space = play/pause, arrows = seek | video app with no `KEYCODE_SPACE` / `KEYCODE_DPAD_LEFT` / `KEYCODE_DPAD_RIGHT` mapping | mapped to play/pause and `seekBack` / `seekForward` |
 | T2-7 | Enter key | only `IME_ACTION_SEND` checked (hardware Enter sends `IME_NULL`); chat box with no Enter-to-send | `IME_NULL` handled; `setOnKeyListener` for Enter, Shift+Enter newline |
 | T2-8 | Right click | lists with long-press menus but no right-click path | `registerForContextMenu`, `setOnContextClickListener`, `showContextMenu(x, y)` |
-| T2-9 | Zoom (pinch, Ctrl+scroll) | zoomable content with no `ScaleGestureDetector` | pinch plus `ACTION_SCROLL` with `isCtrlPressed()` |
+| T2-9 | Zoom (pinch, Ctrl+scroll) | zoomable content (an image, map, document, PDF or canvas shown full size for viewing, not a thumbnail or icon) with no `ScaleGestureDetector` / Compose `transformable` | pinch plus `ACTION_SCROLL` with `isCtrlPressed()` |
 | T2-10 | Hover states | clickable views without ripple or `android:state_hovered` | `?selectableItemBackground`, `RippleDrawable`, Compose `hoverable` |
-| T2-11 | Esc key | search field with no `KEYCODE_ESCAPE` handling | Esc clears then unfocuses; dialogs close by default |
+| T2-11 | Esc key | search field with no `KEYCODE_ESCAPE` / Compose `Key.Escape` handling. A search field is any text field that searches or filters: `SearchView` / `SearchBar`, or a plain text field with a search icon, a query state or a search placeholder | Esc clears then unfocuses; dialogs close by default |
 
 ### Tier 1: large screen differentiated
 
@@ -123,7 +131,7 @@ looks like a pass signal (WorkManager running app updates, not syncing user data
 | ID | Test point | Fail when | Pass signal |
 |-|-|-|-|
 | LS-U1 | Space use | phone layout only: no width qualifiers, no `WindowSizeClass`, single column at any width | multi-column grid, list-detail, max content width |
-| LS-U1 | Bottom navigation | `BottomNavigationView` / `NavigationBarView` at every width | `NavigationRailView` on wide, or `NavigationSuiteScaffold` |
+| LS-U1 | Bottom navigation | a bottom bar at every width: `BottomNavigationView` / `NavigationBarView`, Compose `NavigationBar`, or a custom bottom tab row | `NavigationRailView` on wide, or `NavigationSuiteScaffold` |
 | LS-U1 | Icon labels | icon-only buttons with no `contentDescription` or tooltip | `contentDescription` and `tooltipText` |
 | LS-U2 | Button width, placement | buttons `layout_width="match_parent"` across the width; full-screen dialogs | `layout_width="wrap_content"` / `maxWidth`, grouped button bars |
 | LS-U2 | Font and images | `textSize` in dp or per width qualifier; fixed dp text heights; `fitXY` images | sp text, `layout_height="wrap_content"`, `fitCenter` / `centerCrop` with `adjustViewBounds` |
