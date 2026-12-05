@@ -93,9 +93,9 @@ unless a smaller `size(` is set on them: that is a `risk`. Report every hit.
 | T2-6 | Space = play/pause, arrows = seek | video app with no `KEYCODE_SPACE` / `KEYCODE_DPAD_LEFT` / `KEYCODE_DPAD_RIGHT` mapping | mapped to play/pause and `seekBack` / `seekForward` |
 | T2-7 | Enter key | only `IME_ACTION_SEND` checked (hardware Enter sends `IME_NULL`); chat box with no Enter-to-send | `IME_NULL` handled; `setOnKeyListener` for Enter, Shift+Enter newline |
 | T2-8 | Right click | lists with long-press menus but no right-click path | `registerForContextMenu`, `setOnContextClickListener`, `showContextMenu(x, y)` |
-| T2-9 | Zoom (pinch, Ctrl+scroll) | zoomable content with no `ScaleGestureDetector` | pinch plus `ACTION_SCROLL` with `isCtrlPressed()` |
+| T2-9 | Zoom (pinch, Ctrl+scroll) | zoomable content (an image, map, document, PDF or canvas shown full size for viewing, not a thumbnail or icon) with no `ScaleGestureDetector` / Compose `transformable` | pinch plus `ACTION_SCROLL` with `isCtrlPressed()` |
 | T2-10 | Hover states | clickable views without ripple or `android:state_hovered` | `?selectableItemBackground`, `RippleDrawable`, Compose `hoverable` |
-| T2-11 | Esc key | search field with no `KEYCODE_ESCAPE` handling | Esc clears then unfocuses; dialogs close by default |
+| T2-11 | Esc key | search field with no `KEYCODE_ESCAPE` / Compose `Key.Escape` handling. A search field is any text field that searches or filters: `SearchView` / `SearchBar`, or a plain text field with a search icon, a query state or a search placeholder | Esc clears then unfocuses; dialogs close by default |
 
 ### Tier 1: large screen differentiated
 
@@ -131,7 +131,7 @@ looks like a pass signal (WorkManager running app updates, not syncing user data
 | ID | Test point | Fail when | Pass signal |
 |-|-|-|-|
 | LS-U1 | Space use | phone layout only: no width qualifiers, no `WindowSizeClass`, single column at any width | multi-column grid, list-detail, max content width |
-| LS-U1 | Bottom navigation | `BottomNavigationView` / `NavigationBarView` at every width | `NavigationRailView` on wide, or `NavigationSuiteScaffold` |
+| LS-U1 | Bottom navigation | a bottom bar at every width: `BottomNavigationView` / `NavigationBarView`, Compose `NavigationBar`, or a custom bottom tab row | `NavigationRailView` on wide, or `NavigationSuiteScaffold` |
 | LS-U1 | Icon labels | icon-only buttons with no `contentDescription` or tooltip | `contentDescription` and `tooltipText` |
 | LS-U2 | Button width, placement | buttons `layout_width="match_parent"` across the width; full-screen dialogs | `layout_width="wrap_content"` / `maxWidth`, grouped button bars |
 | LS-U2 | Font and images | `textSize` in dp or per width qualifier; fixed dp text heights; `fitXY` images | sp text, `layout_height="wrap_content"`, `fitCenter` / `centerCrop` with `adjustViewBounds` |
