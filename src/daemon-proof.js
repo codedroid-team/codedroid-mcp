@@ -64,13 +64,15 @@ export async function fetchHealth(port, timeoutMs = 1500, challenge = null) {
 
 /**
  * The daemon's /health on [port] with `proven`: whether it answered a fresh challenge as only a
- * daemon holding [token] (this user's) can. Null when no daemon answers.
+ * daemon holding [token] (this user's) can. Null when no daemon answers. Without [token], this
+ * user's token is read once the answer is in: a daemon on its first start creates the token while
+ * the client waits, and a token read before asking would be missing.
  */
-export async function checkDaemon(port, { token = ownToken(), timeoutMs = 1500 } = {}) {
+export async function checkDaemon(port, { token, timeoutMs = 1500 } = {}) {
   const challenge = newChallenge();
   const health = await fetchHealth(port, timeoutMs, challenge);
   if (!health) return null;
-  return { ...health, proven: isDaemonProof(token, port, challenge, health.proof) };
+  return { ...health, proven: isDaemonProof(token === undefined ? ownToken() : token, port, challenge, health.proof) };
 }
 
 /**

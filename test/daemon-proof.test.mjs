@@ -4,7 +4,12 @@
  * Run: node test/daemon-proof.test.mjs
  */
 import assert from "node:assert/strict";
-import { CHALLENGE, daemonProof, isDaemonProof, isOwnDaemonProcess, newChallenge, provenFetch } from "../src/daemon-proof.js";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { checkDaemon, CHALLENGE, daemonProof, isDaemonProof, isOwnDaemonProcess, newChallenge, provenFetch } from "../src/daemon-proof.js";
+import { ensureDaemonToken } from "../src/host.js";
 
 // ── A proof answers one challenge, on one port, for one token ─────────
 {
@@ -55,6 +60,41 @@ import { CHALLENGE, daemonProof, isDaemonProof, isOwnDaemonProcess, newChallenge
   answers = null;
   await assert.rejects(guarded("http://127.0.0.1:4826/mcp", {}), (e) => e.cause?.code === "ECONNREFUSED" && /does not answer/.test(e.cause.message));
   assert.equal(sent.length, 2, "the unproven requests never left");
+}
+
+// ── A daemon on its first start makes the token while the client waits for its answer ─
+// The client must check the proof against the token as it is once the answer came, not as it was
+// before asking: CI saw "cannot prove it holds the token" from the daemon the client had just started.
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "daemon-proof-"));
+  const savedHome = process.env.HOME;
+  process.env.HOME = home;
+  const serve = (tokenFor) =>
+    http.createServer((req, res) => {
+      const challenge = new URL(req.url, "http://127.0.0.1").searchParams.get("challenge");
+      const token = tokenFor();
+      res.end(JSON.stringify({ service: "codedroid-mcp-daemon", proof: daemonProof(token, req.socket.localPort, challenge) }));
+    });
+  const listen = async (server) => {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return server.address().port;
+  };
+  try {
+    const firstStart = serve(() => ensureDaemonToken({ home }));
+    const port = await listen(firstStart);
+    assert.equal((await checkDaemon(port))?.proven, true, "the token made during the answer proves the daemon");
+    assert.equal((await checkDaemon(port, { token: "0".repeat(64) }))?.proven, false, "a token passed in is the one checked");
+    assert.equal((await checkDaemon(port, { token: null }))?.proven, false, "an explicit null is no token");
+    firstStart.close();
+    // Refused case: a daemon holding another token stays unproven, file or no file.
+    const squatter = serve(() => "f".repeat(64));
+    const squatPort = await listen(squatter);
+    assert.equal((await checkDaemon(squatPort))?.proven, false, "another token proves nothing");
+    squatter.close();
+  } finally {
+    process.env.HOME = savedHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 }
 
 console.log("daemon-proof: ok");
