@@ -45,6 +45,7 @@ import {
   TOUCH,
   clipboardMessage,
   keyMessage,
+  resetVideoMessage,
   scrollMessage,
   serverCommand,
   socketName,
@@ -65,10 +66,17 @@ const LIMITS = { maxFps: [1, 60], maxSize: [480, 2160] };
 export const IDLE_MS = 2 * 60_000;
 /** How long start() waits for the server's first frame; the encoder takes a few seconds. */
 const START_TIMEOUT_MS = 25_000;
+/**
+ * Some encoders (MediaTek's c2.mtk.avc.encoder) send nothing for a still screen, the first frame
+ * included: until one comes, the capture is reset this often, which makes the encoder send one.
+ */
+const FIRST_FRAME_NUDGE_MS = 3_000;
 const CONNECT_RETRY_MS = 100;
 const ADB_TIMEOUT_MS = 15_000;
 /** A viewer this far behind is skipped to the next key frame rather than fed stale frames. */
 const VIEWER_BACKLOG_BYTES = 4 * 1024 * 1024;
+/** Key frames asked for a cast's viewers (one behind, a decoder that failed) come at most this often. */
+const KEY_FRAME_ASK_MS = 3_000;
 const SERVER_LOG_LINES = 20;
 /** How long the phone's word on whether this computer may act holds, for the page's input over adb. */
 const LEASE_CHECK_MS = 2_000;
@@ -197,10 +205,12 @@ export class ScrcpySource extends CastSource {
       child.on("exit", (code) => this._close(`scrcpy-server on ${this.serial} exited${code === null ? "" : ` (${code})`}.`));
       this._connectUntilAnswered(Date.now() + START_TIMEOUT_MS);
       const timer = setTimeout(() => this._close(`scrcpy-server on ${this.serial} sent no frame within ${START_TIMEOUT_MS / 1000} s.`), START_TIMEOUT_MS);
+      const nudge = setInterval(() => this._control && this.requestKeyFrame(), FIRST_FRAME_NUDGE_MS);
       try {
         await started;
       } finally {
         clearTimeout(timer);
+        clearInterval(nudge);
       }
       this.startedAt = Date.now();
       this._log(`Screencast of ${this.serial}: ${this.name} ${this.width}x${this.height}, h264 up to ${this.settings.maxFps} fps`);
@@ -305,6 +315,11 @@ export class ScrcpySource extends CastSource {
     }
   }
 
+  /** A viewer cannot decode until the next key frame: scrcpy-server restarts the capture, which sends one. */
+  requestKeyFrame() {
+    if (!this._closed) this._write(resetVideoMessage());
+  }
+
   _write(message) {
     this._control?.write(message);
   }
@@ -363,6 +378,8 @@ export function pageInput(message) {
       return typeof message.text === "string" && message.text.length > 0 && message.text.length <= MAX_TEXT_CHARS ? { type: "text", text: message.text } : null;
     case "video":
       return { type: "video" };
+    case "sync":
+      return { type: "sync" };
     default:
       return null;
   }
@@ -380,10 +397,11 @@ export function pageInput(message) {
  * @param {(pairing: object) => Promise<import("@modelcontextprotocol/sdk/shared/transport.js").Transport>} [options.openPhone]
  *   a started link of the cast's own to a paired phone (the daemon's transportTo)
  * @param {number} [options.idleMs]
+ * @param {object} [options.relayTiming]  RelaySource's timings (relay-cast.js RELAY_TIMING), for tests
  * @param {(msg: string) => void} [options.log]
  */
 export class ScreencastHub {
-  constructor({ phones, adb = adbRunner(), spawnShell, connect, serverJar, openPhone = null, idleMs = IDLE_MS, env = process.env, log = () => {} }) {
+  constructor({ phones, adb = adbRunner(), spawnShell, connect, serverJar, openPhone = null, idleMs = IDLE_MS, relayTiming, env = process.env, log = () => {} }) {
     this._phones = phones;
     this._adb = adb;
     this._env = env;
@@ -393,6 +411,7 @@ export class ScreencastHub {
     this._serverJar = serverJar ?? (() => ensureScrcpyServer({ env }));
     this._openPhone = openPhone;
     this._idleMs = idleMs;
+    this._relayTiming = relayTiming;
     this._log = log;
     /** The daemon's address, set once it listens: http://127.0.0.1:<port> */
     this.baseUrl = null;
@@ -507,15 +526,16 @@ export class ScreencastHub {
         label: target.label,
         name: target.pairing.device?.model ?? target.label,
         settings,
+        timing: this._relayTiming,
         log: this._log,
       });
     }
-    const cast = { token: randomBytes(16).toString("hex"), key: target.key, kind: target.kind, label: target.label, source, viewers: new Set(), idleTimer: null };
+    const cast = { token: randomBytes(16).toString("hex"), key: target.key, kind: target.kind, label: target.label, source, viewers: new Set(), idleTimer: null, keyFrameAskedAt: 0 };
     this._casts.set(target.key, cast);
     this._byToken.set(cast.token, cast);
     source.onclose = (reason) => {
       this._log(`Screencast of ${target.label} ended: ${reason}`);
-      this._forget(cast);
+      this._forget(cast, reason);
     };
     try {
       await source.start();
@@ -601,11 +621,15 @@ export class ScreencastHub {
     return casts.length;
   }
 
-  _forget(cast) {
+  /** [reason]: why it ended, for the page to say before its socket closes. */
+  _forget(cast, reason) {
     clearTimeout(cast.idleTimer);
     if (this._casts.get(cast.key) === cast) this._casts.delete(cast.key);
     this._byToken.delete(cast.token);
-    for (const ws of cast.viewers) ws.close(1001, "the screencast ended");
+    for (const ws of cast.viewers) {
+      if (reason && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: "ended", reason: String(reason) }));
+      ws.close(1001, "the screencast ended");
+    }
     cast.viewers.clear();
   }
 
@@ -681,16 +705,20 @@ export class ScreencastHub {
       }),
     );
     let waitingForKey = false;
-    const unsubscribe = source.subscribe((packet, event) => {
+    const deliver = (packet, event) => {
       if (ws.readyState !== ws.OPEN) return;
       if (typeof packet === "string") return void ws.send(packet);
       const resync = event.type === "session" || event.config;
-      if (!resync && ws.bufferedAmount > VIEWER_BACKLOG_BYTES) waitingForKey = event.type !== "jpeg";
+      if (!resync && !waitingForKey && !event.keyFrame && event.type !== "jpeg" && ws.bufferedAmount > VIEWER_BACKLOG_BYTES) {
+        waitingForKey = true;
+        this._askKeyFrame(cast);
+      }
       if (event.type === "jpeg" && ws.bufferedAmount > VIEWER_BACKLOG_BYTES) return;
       if (waitingForKey && !resync && !event.keyFrame) return;
       waitingForKey = false;
       ws.send(packet, { binary: true });
-    });
+    };
+    const unsubscribe = source.subscribe(deliver);
     source.refresh?.();
     ws.on("message", (data, isBinary) => {
       if (isBinary) return;
@@ -701,6 +729,12 @@ export class ScreencastHub {
         event = null;
       }
       if (!event) return;
+      // A page that cannot decode (its decoder failed, a key frame lost) starts over from what the
+      // source keeps, as a new viewer does; only with nothing kept is the phone asked.
+      if (event.type === "sync") {
+        if (!source.replay(deliver)) this._askKeyFrame(cast);
+        return;
+      }
       source.input?.(event).then(
         (notice) => notice && ws.readyState === ws.OPEN && ws.send(JSON.stringify({ type: "notice", message: notice })),
         () => {},
@@ -712,6 +746,14 @@ export class ScreencastHub {
       cast.viewers.delete(ws);
       if (this._casts.get(cast.key) === cast) this._touch(cast);
     });
+  }
+
+  /** A key frame for a viewer that needs one, at most every KEY_FRAME_ASK_MS for the cast. */
+  _askKeyFrame(cast) {
+    const now = Date.now();
+    if (now - cast.keyFrameAskedAt < KEY_FRAME_ASK_MS) return;
+    cast.keyFrameAskedAt = now;
+    cast.source.requestKeyFrame?.();
   }
 
   async close() {
@@ -767,6 +809,15 @@ function page(cast) {
   let decodingJpeg = false;
   let nextJpeg = null;
   let noticeTimer = null;
+  // Whether the status line may show the live rate: not over an error or the end of the cast.
+  let live = false;
+  // Why the cast ended, from the daemon just before it closes the socket.
+  let ended = null;
+  let recoverTimer = null;
+  let recoveries = 0;
+  // Seconds the decoder has waited for a key frame; past KEY_WAIT_S, one is asked for again.
+  let keyWait = 0;
+  const KEY_WAIT_S = 3;
   const say = (message) => { status.textContent = message; };
   const tell = (message) => {
     notice.textContent = message;
@@ -779,7 +830,12 @@ function page(cast) {
     canvas.classList.toggle("control", controlBox.checked);
     localStorage.setItem("codedroid-cast-control", controlBox.checked ? "on" : "off");
   };
-  controlBox.addEventListener("change", syncControl);
+  // Focus off the box, or keys meant for the phone stay on it (and Space unticks it).
+  controlBox.addEventListener("change", () => {
+    syncControl();
+    controlBox.blur();
+    if (controlBox.checked) canvas.focus();
+  });
   syncControl();
   const showVideoButton = () => { videoButton.hidden = !(source === "phone" && mode === "jpeg"); };
   function avcCodecString(bytes) {
@@ -790,8 +846,10 @@ function page(cast) {
     return "avc1." + hex(bytes[start + 1]) + hex(bytes[start + 2]) + hex(bytes[start + 3]);
   }
   function resetDecoder(codec) {
+    clearTimeout(recoverTimer);
+    recoverTimer = null;
     if (decoder && decoder.state !== "closed") decoder.close();
-    decoder = new VideoDecoder({
+    const self = new VideoDecoder({
       output: (frame) => {
         if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
           canvas.width = frame.displayWidth;
@@ -800,19 +858,38 @@ function page(cast) {
         context.drawImage(frame, 0, 0);
         frame.close();
         shown++;
+        recoveries = 0;
+        if (!live && ws && ws.readyState === WebSocket.OPEN) live = true;
       },
-      error: (e) => { say("Decoder error: " + e.message); haveKey = false; },
+      error: (e) => { if (decoder === self) recoverDecoder("Video decoder error: " + e.message); },
     });
+    decoder = self;
     decoder.configure({ codec, optimizeForLatency: true });
     haveKey = false;
   }
+  // A failed decoder is closed for good: a new one from the last config, and a key frame asked for.
+  function recoverDecoder(why) {
+    haveKey = false;
+    live = false;
+    say(why.replace(/[. ]+$/, "") + ". Recovering...");
+    if (recoverTimer) return;
+    recoverTimer = setTimeout(() => {
+      recoverTimer = null;
+      if (mode !== "h264" || !config || typeof VideoDecoder === "undefined") return;
+      resetDecoder(avcCodecString(config));
+      send({ type: "sync" });
+    }, Math.min(5000, 500 * 2 ** recoveries++));
+  }
   function setMode(next) {
+    clearTimeout(recoverTimer);
+    recoverTimer = null;
     mode = next;
     config = null;
     haveKey = false;
     if (decoder && decoder.state !== "closed") decoder.close();
     decoder = null;
     if (mode === "h264" && typeof VideoDecoder === "undefined") {
+      live = false;
       say("This browser has no WebCodecs: open the page in Chrome, Edge, Safari 16.4+ or Firefox 130+.");
     }
     showVideoButton();
@@ -869,7 +946,11 @@ function page(cast) {
       chunkData.set(config, 0);
       chunkData.set(data, config.length);
     }
-    decoder.decode(new EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: pts, data: chunkData }));
+    try {
+      decoder.decode(new EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: pts, data: chunkData }));
+    } catch (e) {
+      return recoverDecoder("Video decoder error: " + e.message);
+    }
     frames++;
   }
   function connect() {
@@ -881,13 +962,24 @@ function page(cast) {
       if (message.type === "hello") {
         source = message.source;
         document.title = "CodeDroid screencast: " + (message.label || message.name || "");
+        live = true;
         say("Live: " + (message.label || message.name));
         if (source === "phone" && message.video === "needs_consent") tell("Screenshots, about 3 a second. For video, press Video and tap Start on the phone, or set the phone up once over USB (npx -y @codedroid/mcp setup).");
+      } else if (message.type === "ended") {
+        ended = message.reason;
+        live = false;
       } else if (message.type === "mode") setMode(message.mode);
       else if (message.type === "notice") tell(message.message);
     };
-    ws.onclose = (event) => say(event.reason || "The screencast ended. Start it again with the screencast tool, then reload.");
-    ws.onerror = () => say("Could not reach the daemon.");
+    ws.onclose = (event) => {
+      live = false;
+      const why = "The screencast ended" + (ended ? ": " + (ended.endsWith(".") ? ended.slice(0, -1) : ended) : event.reason ? ": " + event.reason : "") + ".";
+      say(why + " Start it again with the screencast tool, then reload.");
+    };
+    ws.onerror = () => {
+      live = false;
+      say("Could not reach the daemon.");
+    };
   }
 
   // Input: a point on the picture as parts of it, 0..1.
@@ -924,6 +1016,8 @@ function page(cast) {
   };
   canvas.addEventListener("pointerup", lift("up"));
   canvas.addEventListener("pointercancel", lift("cancel"));
+  // Capture lost with no pointerup (the window lost focus mid-drag): the gesture is dropped, not left open.
+  canvas.addEventListener("lostpointercapture", lift("cancel"));
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   canvas.addEventListener("wheel", (event) => {
     if (!controlBox.checked) return;
@@ -971,7 +1065,15 @@ function page(cast) {
     lastTick = now;
     shown = 0;
     const how = source === "adb" ? "video over adb" : mode === "h264" ? "video through CodeDroid" : "screenshots through CodeDroid";
-    if (frames) say("Live: " + label + ", " + canvas.width + "x" + canvas.height + ", " + fps + " fps, " + how);
+    if (frames && live) say("Live: " + label + ", " + canvas.width + "x" + canvas.height + ", " + fps + " fps, " + how);
+    // A decoder waiting for a key frame that has not come (one asked for can be lost, or not sent
+    // for a still screen): ask again.
+    if (mode === "h264" && decoder && decoder.state === "configured" && !haveKey && ws && ws.readyState === WebSocket.OPEN) {
+      if (++keyWait >= KEY_WAIT_S) {
+        keyWait = 0;
+        send({ type: "sync" });
+      }
+    } else keyWait = 0;
   }, 1000);
   connect();
 </script>

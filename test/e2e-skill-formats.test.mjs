@@ -133,6 +133,7 @@ try {
 const INLINE = [
   ["app-e2e-prd", "`Fails: none in source`", "  Fails: none in source"],
   ["app-e2e-prd", "`Caps: none`", "  Caps: none"],
+  ["app-e2e-run", "the cases table gets a last column `Device` with the device each case ran on", "| Case | Result | Notes | Device |"],
   ["app-e2e-prd", "`- Non-goal: C40, C41 · why`", "- Non-goal: C40, C41 · why"],
   ["app-e2e-prd", "`- R9 · The list keeps its order after a restart?`", "- R9 · The list keeps its order after a restart?"],
   ["app-e2e-maintain", "`- Non-goal: C<n> · reason`", "- Non-goal: C42 · reason"],
@@ -213,6 +214,10 @@ Covers: R3 (C1)
 Tier: core · Depth: screen
 Run mode: phone
 Expected: the note is in the list.
+Changes: none
+Preconditions: x
+Fail if: x
+Inconclusive if: x
 
 ### TC-1b · P0 · An empty title cannot be saved
 Feature: F1 · Type: negative
@@ -220,6 +225,10 @@ Covers: R3.f1 (C1)
 Tier: edge · Depth: screen
 Run mode: phone
 Expected: "Save" stays disabled.
+Changes: none
+Preconditions: x
+Fail if: x
+Inconclusive if: x
 
 ### TC-1c · P0 · Saving with no connection
 Feature: F1 · Type: negative
@@ -228,6 +237,10 @@ Tier: edge · Depth: screen
 Run mode: manual
 Why manual: the phone must be offline
 Expected: "Couldn't save".
+Changes: none
+Preconditions: x
+Fail if: x
+Inconclusive if: x
 
 ### TC-2a · P1 · An upgrade keeps the order
 Feature: F1 · Type: happy
@@ -236,6 +249,10 @@ Tier: core · Depth: screen
 Run mode: manual
 Why manual: needs the previous release
 Expected: the order is kept.
+Changes: none
+Preconditions: x
+Fail if: x
+Inconclusive if: x
 
 ### TC-00 · P1 · Remove leftovers
 Feature: all · Type: setup
@@ -252,7 +269,7 @@ Covers: R7 (C9)
 - Gap: R9 · reason
 - Gap: R3.f2 · the phone must be offline
 `,
-  "reports/2026-01-01/REPORT.md": "| Case | Result | Notes |\n| --- | --- | --- |\n| TC-1a | pass | |\n| TC-2a | not run | needs the previous release |\n",
+  "reports/2026-01-01/REPORT.md": "| Case | Result | Notes | Device |\n| --- | --- | --- | --- |\n| TC-1a | pass | | SM-S911W |\n| TC-2a | not run | needs the previous release | |\n",
   "reports/2026-01-01-bug-TC-1a/REPORT.md": "| Case | Result | Notes |\n| --- | --- | --- |\n| TC-1a | fail | failed both runs |\n",
 };
 const inlineDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "e2e-skill-inline-")), "e2e");

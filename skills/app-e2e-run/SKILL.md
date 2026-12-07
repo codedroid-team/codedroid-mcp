@@ -33,6 +33,62 @@ report which checks adb would have made.
    pull cannot create a folder, so every screenshot would fail without it. A full run's folder is the
    zero-padded date alone; the quality numbers read the newest such folder.
 
+## Several devices
+
+With two or more devices `available` in `codedroid_devices`, the cases can run on them at once,
+one subagent per device. Do it only when all of these hold; otherwise run on one device, as the
+rest of this skill says, and tell the user why:
+- you can start subagents;
+- the user said which devices to use;
+- each device is signed in to its own app account, or the app keeps its data on the device only.
+  Two devices on one account run on one device: the setup case that removes every `e2e-...` item
+  would delete the other device's items mid-case, and counts, sorting and space used change under
+  the other device's checks.
+
+On the local bridge, subagents of one session share that session's hold: a subagent's
+`claim_device` on a device another subagent holds succeeds with `yours: true`, and both then drive
+the same screen. So each subagent gets one device by its id, never `"any"`. Separate agent
+processes (another session, `claude -p`) get holds of their own and see `in_use`.
+
+1. Do "Before the run" for every device, each `adb` command with its own `-s <serial>`. Every
+   device has the approved build; one with another build: ask first. One report folder, and one
+   `e2e usage start`. Get the user's OK for task cases now, and the answers to any question a
+   case's task may ask: a subagent cannot ask the user. Then `release_device` every device you
+   touched: your first action on a device holds it for 5 minutes.
+2. Split the cases. A case and every case it `Needs:`, and theirs in turn, go to the same device.
+   Setup and cleanup cases run on every device, setup first. Give each device about the same
+   number of steps.
+3. Start one subagent per device, all at once, each with:
+   - its cases, in the order to run them, and the path of `TESTCASES.md` and `EXPLORE.md`;
+   - the device id, passed as `device` on every CodeDroid tool call; `claim_device` with that id
+     before the first case, and `release_device` when it stops, after the last case or early;
+   - the device's adb serial, passed as `-s <serial>` on every `adb` command;
+   - this skill's "Each case" and "Each failure" sections, and "A run that pauses", to follow; the
+     absolute path of the report folder for its screenshots (flows go to `e2e/flows/` as usual);
+   - the task cases it may run, with their answers; a task question with no answer given makes
+     that case `not run`;
+   - what to return: one row per case with its result, the class of a failure, the step that
+     failed and what the screen showed. It writes no `REPORT.md`.
+4. Write each subagent's rows into `REPORT.md` as it returns, and judge each failure from what
+   its device showed ("Each failure"). Devices differ in screen size, orientation and Android
+   version, and cases are often written on one of them. Run a failed case once more on another
+   device only when the device may be the cause: the screen differs in a way its size or layout
+   could explain, it lacks hardware or a system app the case needs, or you cannot tell. A test
+   bug, or an app finding the subagent saw again on a rerun, is not run on another device. When
+   the other device is free (its subagent has returned), start one retry subagent per free
+   device, all together, with the brief of step 3 for those cases only, their setup cases and
+   `Needs:` chain first, the screenshot saved as `<case>-<model>.png`, and no flow; write the rest
+   of the report meanwhile. If a case passes on the other device, the result stays `fail`, judged
+   on what the failing device showed, environment or app finding, and Notes say which device
+   passed. If it fails there too, judge it as usual. A control that `get_screen` lists on one
+   device and not on another, while it shows in a screenshot, is hidden by the app itself (`adb
+   shell uiautomator dump` still lists it): the environment, not an app bug.
+5. The one `REPORT.md` is yours, written from the rows: the header names every device (model and
+   adb serial), the cases table gets a last column `Device` with the device each case ran on, and
+   Notes say how the cases were split. A setup case that ran on every device is one row, `all` in
+   Device, `pass` only if it passed on every device. Then `e2e usage stop` once, and `e2e report`
+   as below.
+
 ## Each case
 
 A `manual` case is never run: give it a `not run` row with its `Why manual:` reason, and never
@@ -40,14 +96,19 @@ follow its steps. Run the setup cases and each case's `Needs:` before the cases 
 wherever they sit in the file.
 1. Put the app in the case's start state: `open_app`, then Back to its first screen. If Back does
    not get there, `adb` `shell am force-stop <package>` (the app under test, never
-   com.codedroid.agent) and `open_app` again.
+   com.codedroid.agent) and `open_app` again. Then check each line of its `Preconditions:`
+   (`Start:` in older files) on the screen, and read what its `Baseline:` names before step 1
+   (save `<case>-before.png` when it is visual). A precondition that does not hold, or a baseline
+   that already shows the result, is the case's `Inconclusive if:`: report it `not run`
+   (environment) with what you saw, and do not run its steps.
 2. A case that has `e2e/flows/<case>.yaml` from an earlier run: `run_flow` it first; when it
    passes, check the Expected lines on the screen it leaves and move on; when it fails, drive the
    rest by hand from the step it names, then record the case again from its start state.
    Otherwise, with the local bridge, `record_start` with the case id as `name`, then `open_app`
    once more, so the flow starts by launching the app. Follow the steps with `get_screen`, `tap`,
    `type_text`, `swipe`, `press_key` and `wait_for`, reading `after` each time. A step you cannot
-   do as written fails the case: stop there.
+   do as written fails the case: stop there. The exception is a step that only prepares what the
+   case tests (its `Inconclusive if:` names it): that case is `not run` (environment).
 3. While a step runs CodeDroid's own agent (`run_task`), poll `get_task`; when it shows a
    `question`, answer with `answer_task` as the case says, or ask the user if the case does not.
    A task started from the composer keeps acting tools `busy`, so its steps tap with `adb` `shell
@@ -60,7 +121,9 @@ wherever they sit in the file.
    leaves the screen. It covers the tab bar, so hide it before tapping a tab.
 5. Check each Expected line on `get_screen`, or `take_screenshot` for anything visual. A message
    that shows for a moment (a snackbar, a toast) is read with `get_screen` right after the step
-   that shows it: `wait_for` can miss it.
+   that shows it: `wait_for` can miss it. Judge by the case's rubric: every Expected line holds is
+   `pass`; a `Fail if:` reading is `fail`; an `Inconclusive if:` condition is `not run`
+   (environment) with that condition in Notes, never `fail`.
 6. When the case passed by hand, `record_stop` with `save_to` `e2e/flows/<case>.yaml` (the
    remote connector has no recording: skip this). A flow with a `codedroidTask` step runs only in
    CodeDroid; the others run in Maestro too. Commit the flows with the report.
@@ -72,8 +135,9 @@ wherever they sit in the file.
    the path, pull into the temp directory and move the file with your file tools.
    Without adb, describe the screen.
    A case with two states to show (before and after) saves one each: `<case>-<state>.png`.
-8. Run the cleanup even after a failure, then `adb` `logcat -d -b crash`: a new line for the app
-   fails the case. For apps that play media, check nothing is left: `adb` `shell dumpsys
+8. Run the cleanup even after a failure, then check its `Cleanup check:` on the screen. A check
+   that does not hold goes in the case's Notes, and you put that state back before any later case
+   that starts from it. Then `adb` `logcat -d -b crash`: a new line for the app fails the case. For apps that play media, check nothing is left: `adb` `shell dumpsys
    media_session`, and `shell dumpsys notification | grep "NotificationRecord(.*pkg=<package>"`
    (a bare grep also matches the notification archive).
 
@@ -104,14 +168,17 @@ with one report; say in Notes which cases ran after the pause.
 cases it did not reach: a dated report folder with no `REPORT.md` is a problem.
 
 - A header: build, device, account, date; passed / failed / not run. Without adb, say what the run
-  could not check: the installed build, the crash buffer, the screenshot files.
+  could not check: the installed build, the crash buffer, the screenshot files. A run on several
+  devices lists each one (model, Android version, build, account), and each case's Notes name its
+  device.
 - A table by priority, and one by feature (from each case's `Feature:` line): passed / failed /
   not run per feature, so a feature with nothing run shows.
 - Each failure: the case, the step that failed, what the screen showed, its class, and its
   screenshot as a thumbnail linked to the full image:
   `<a href="TC-12a.png"><img src="TC-12a.png" alt="TC-12a" width="300"></a>` (width 120 inside
   a table row). A plain `![TC-12a](TC-12a.png)` shows a phone screenshot at full size.
-- Every case in one table, with exactly these columns; it must be the report's only table that
+- Every case in one table, with exactly these columns (a run on several devices adds `Device`
+  last); it must be the report's only table that
   starts with Case and Result (a failure's own section is prose, or a table with other first
   columns). Result is `pass`, `fail` or `not run`; "passed after N tries" goes in
   Notes, earlier failed attempts are listed under the table with their cause.

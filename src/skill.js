@@ -30,6 +30,7 @@ export const SKILLS = [
   "app-e2e-rerun",
   "app-e2e-bug",
   "app-e2e-maintain",
+  "large-screen-smoke",
 ];
 
 /** Skills earlier releases shipped and this one does not: an install removes its own old copies. */

@@ -130,7 +130,14 @@ sends screenshots, and the page's Video button asks on the phone: someone taps S
 daemon acknowledges every frame, and the phone keeps only a small window in flight, so a slow link
 drops frames instead of queueing them. While a cast runs the phone shows a notification with Stop.
 The page's input is the computer acting: it runs under this computer's agents' holds, and another
-computer's hold refuses it, as any acting call. The default bit rate is 2 Mbps.
+computer's hold refuses it, as any acting call. Input that waited over 5 s behind a slow answer is
+dropped, with a notice, rather than landing late on a screen that moved on. A link the phone stops
+answering (pinged after 20 s of quiet) ends the cast. The default bit rate is 2 Mbps.
+
+When the page cannot decode (its decoder failed, or a key frame never came), it starts over from
+the codec config and frames since the last key frame, which the daemon keeps for late viewers; only
+with none kept does it ask the phone for a key frame (scrcpy's video reset over adb). The status
+line says why a cast ended, or that the page is recovering, instead of a frozen picture at 0 fps.
 
 One stream per phone serves every viewer. A stream nobody watches for two minutes stops by itself,
 as does one stopped with `action: "stop"` or Ctrl+C in the command that started it; a stream
@@ -399,7 +406,11 @@ brackets counts every control in that requirement's `Caps:`, also when the entry
 (`R1.f2`); write the controls in brackets (`R1.f2 (C4)`) to count fewer. A gap is never counted as
 covered; the quality pages list it under "Acknowledged gaps". A case with `Type: setup` needs only
 its `Run mode:` line and is counted apart. Every case has a `Feature:` line (`Feature: all` for a
-setup case), and every case but a setup case an `Expected:` line. A numbered case (`TC-12a`) is for
+setup case), and every case but a setup case an `Expected:` line, a `Preconditions:` line (`Start:`
+is its old name; an empty one needs a list right under it), a `Changes:` line (`none`, `view`,
+`data` or `unsure`), a `Fail if:` line and an `Inconclusive if:` line; `Baseline:` is optional. A
+`data` or `unsure` case has a `Cleanup:` and a `Cleanup check:` line, a `none` case has no
+`Cleanup:`, and a `Cleanup check:` needs a `Cleanup:`. A numbered case (`TC-12a`) is for
 the journey of that number, which must be in `CUJs.md`, and its `Feature:` is that journey's feature;
 a bug case `TC-B<n>` is for none. A manual case or journey has a `Why manual:` line with a reason. A
 line right under `Covers:` that is indented or starts with `R<n>` is a wrapped `Covers:` line: a

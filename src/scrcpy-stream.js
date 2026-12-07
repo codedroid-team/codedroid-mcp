@@ -174,12 +174,18 @@ const MSG_INJECT_TEXT = 1;
 const MSG_INJECT_TOUCH = 2;
 const MSG_INJECT_SCROLL = 3;
 const MSG_SET_CLIPBOARD = 9;
+const MSG_RESET_VIDEO = 17;
 /** INJECT_TEXT's limit in UTF-8 bytes (ControlMessageReader.INJECT_TEXT_MAX_LENGTH). */
 export const INJECT_TEXT_MAX_BYTES = 300;
 /** A finger, not a mouse: touch events with no buttons (Controller.injectTouch). */
 const POINTER_ID_GENERIC_FINGER = -2n;
 export const TOUCH = { down: 0, up: 1, move: 2 };
 export const KEYCODES = { home: 3, back: 4, enter: 66, backspace: 67, recents: 187 };
+
+/** Restarts the capture: a new config and key frame follow (Controller.resetVideo). */
+export function resetVideoMessage() {
+  return Buffer.from([MSG_RESET_VIDEO]);
+}
 
 /** A key press or release: action 0 down, 1 up. */
 export function keyMessage(action, keycode) {

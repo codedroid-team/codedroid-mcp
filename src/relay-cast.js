@@ -10,6 +10,10 @@
  *
  * The page's input goes to the phone's cast_input: taps and drags as whole gestures once the finger
  * lifts, scrolls as short swipes, keys and text. The phone admits it as it admits any acting call.
+ * Input that waited too long behind a slow answer is dropped, not replayed on a screen that moved on.
+ *
+ * A link that goes quiet is pinged: one that does not answer ends the cast, so a dead link never
+ * leaves the page on a frozen picture.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { CastSource } from "./cast-source.js";
@@ -26,6 +30,11 @@ const SCROLL_GATHER_MS = 120;
 const SCROLL_SWIPE_MS = 250;
 /** The longest swipe one scroll makes, in parts of the picture. */
 const SCROLL_MAX = 0.6;
+/**
+ * Timings a test may shorten. staleInputMs: input that waited longer for the ones before it is
+ * dropped. quietMs: a link heard nothing from for this long is pinged, given pingTimeoutMs to answer.
+ */
+export const RELAY_TIMING = { staleInputMs: 5_000, quietMs: 20_000, pingTimeoutMs: 15_000, checkMs: 5_000 };
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const round = (value) => Math.round(value * 10_000) / 10_000;
@@ -69,10 +78,12 @@ export class RelaySource extends CastSource {
    * @param {string} options.label  the phone as messages name it
    * @param {string} [options.name]  its model
    * @param {{maxFps: number, maxSize: number, bitRate: number, quality: number}} options.settings
+   * @param {Partial<typeof RELAY_TIMING>} [options.timing]
    * @param {(msg: string) => void} [options.log]
    */
-  constructor({ open, label, name = label, settings, log }) {
+  constructor({ open, label, name = label, settings, timing = {}, log }) {
     super({ settings, log });
+    this._timing = { ...RELAY_TIMING, ...timing };
     this.name = name;
     this.mode = "jpeg";
     this.video = null;
@@ -85,6 +96,10 @@ export class RelaySource extends CastSource {
     this._gesture = null;
     this._scroll = null;
     this._inputs = Promise.resolve();
+    this._heardAt = Date.now();
+    this._pinging = false;
+    this._liveness = null;
+    this._skipNoticeAt = 0;
   }
 
   async start() {
@@ -92,7 +107,10 @@ export class RelaySource extends CastSource {
     try {
       const transport = await this._open();
       const client = new Client({ name: "codedroid-mcp-screencast", version: VERSION });
-      client.fallbackNotificationHandler = async (notification) => this._received(notification);
+      client.fallbackNotificationHandler = async (notification) => {
+        this._heardAt = Date.now();
+        return this._received(notification);
+      };
       client.onclose = () => this._close(`The link to ${this._label} closed.`);
       await client.connect(transport, { timeout: START_TIMEOUT_MS });
       if (this._closed) {
@@ -102,6 +120,8 @@ export class RelaySource extends CastSource {
         throw new Error("The screencast was stopped while it started.");
       }
       this._client = client;
+      this._liveness = setInterval(() => this._checkAlive(), this._timing.checkMs);
+      this._liveness.unref?.();
       const answer = await this._call("cast_start", {
         mode: "auto",
         max_size: this.settings.maxSize,
@@ -130,6 +150,7 @@ export class RelaySource extends CastSource {
   /** A phone cast tool's answer as JSON; a refusal throws its message, with what to do. */
   async _call(name, args = {}) {
     const result = await this._client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS });
+    this._heardAt = Date.now();
     const parsed = refusalOf(result);
     if (!result.isError) return parsed;
     if (parsed.error === "bad_args" && /No tool named/.test(parsed.message ?? "")) {
@@ -193,14 +214,40 @@ export class RelaySource extends CastSource {
     });
   }
 
+  /** A link quiet for quietMs is pinged; no answer, and still nothing else heard, ends the cast. */
+  _checkAlive() {
+    if (this._closed || !this._client || this._pinging || Date.now() - this._heardAt < this._timing.quietMs) return;
+    this._pinging = true;
+    const asked = Date.now();
+    this._client
+      .ping({ timeout: this._timing.pingTimeoutMs })
+      .then(
+        () => {
+          this._heardAt = Date.now();
+        },
+        () => {
+          if (this._heardAt < asked) this._close(`${this._label} stopped answering.`);
+        },
+      )
+      .finally(() => {
+        this._pinging = false;
+      });
+  }
+
   /** Asks the phone for a key frame or its last picture: a viewer joined. */
   refresh() {
     if (this._client && !this._closed) this._call("cast_sync").catch(() => {});
   }
 
+  /** A viewer cannot decode until the next key frame: one now. */
+  requestKeyFrame() {
+    this.refresh();
+  }
+
   /** The page's input, one at a time in order. Resolves null, or what to tell the person. */
   input(event) {
-    const run = this._inputs.then(() => this._input(event));
+    const queuedAt = Date.now();
+    const run = this._inputs.then(() => this._input(event, queuedAt));
     this._inputs = run.then(
       () => undefined,
       () => undefined,
@@ -208,8 +255,13 @@ export class RelaySource extends CastSource {
     return run;
   }
 
-  async _input(event) {
+  async _input(event, queuedAt = Date.now()) {
     if (this._closed) return null;
+    const acts = event.type === "swipe" || event.type === "key" || event.type === "text" || (event.type === "touch" && event.action === "up");
+    if (acts && Date.now() - queuedAt > this._timing.staleInputMs) {
+      if (event.type === "touch") this._gesture = null;
+      return this._skipped();
+    }
     try {
       switch (event.type) {
         case "touch":
@@ -265,6 +317,14 @@ export class RelaySource extends CastSource {
     return null;
   }
 
+  /** What to tell the person about dropped input: once per staleInputMs, however much was dropped. */
+  _skipped() {
+    const now = Date.now();
+    if (now - this._skipNoticeAt < this._timing.staleInputMs) return null;
+    this._skipNoticeAt = now;
+    return `Dropped input that waited too long: ${this._label} answers slowly.`;
+  }
+
   /** Wheel ticks gathered for a moment, then one swipe from where the first one was. */
   _gatherScroll({ x, y, dx, dy }) {
     if (this._scroll) {
@@ -284,6 +344,7 @@ export class RelaySource extends CastSource {
 
   _close(reason) {
     if (!super._close(reason)) return;
+    clearInterval(this._liveness);
     const client = this._client;
     this._client = null;
     if (client) {
