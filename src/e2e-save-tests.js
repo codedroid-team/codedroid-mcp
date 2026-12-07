@@ -119,7 +119,7 @@ export async function saveE2eTests({ dir, package: pkg, app_name, device } = {},
           if (result.isError) {
             let refusal = {};
             try { refusal = JSON.parse(body); } catch { /* plain text */ }
-            stop = OLD_APP.test(body) ? "This phone's CodeDroid is too old to save tests: update it from Google Play." : `The phone refused: ${refusal.message ?? body}`;
+            stop = OLD_APP.test(body) ? "CodeDroid on this phone is too old to save tests. Update CodeDroid on the phone, then call save_e2e_tests again." : `The phone refused: ${refusal.message ?? body}`;
             break;
           }
           const r = JSON.parse(body);

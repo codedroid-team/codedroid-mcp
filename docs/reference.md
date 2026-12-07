@@ -561,7 +561,7 @@ in `usage.jsonl` then).
 
 ### Save an e2e suite's phone cases
 
-The `save_e2e_tests` tool sends the phone cases of an e2e folder to the phone as private test skills. It needs a CodeDroid app build that has the phone tool `save_tests`. An older app makes it stop with "This phone's CodeDroid is too old to save tests: update it from Google Play."
+The `save_e2e_tests` tool sends the phone cases of an e2e folder to the phone as private test skills. It needs a CodeDroid app build that has the phone tool `save_tests`. An older app makes it stop with "CodeDroid on this phone is too old to save tests. Update CodeDroid on the phone, then call save_e2e_tests again."
 
 ### Standalone Claude Code server
 

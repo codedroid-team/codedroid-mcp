@@ -138,7 +138,7 @@ const kinds = suite("kinds", [
   const refuse = (text) => fakePhones(() => ({ isError: true, content: [{ type: "text", text }] }));
   const old = await save(kinds, refuse("No tool named save_tests"), { app_name: "N" });
   assert.equal(old.isError, true);
-  assert.match(msg(old), /too old to save tests: update it from Google Play/);
+  assert.match(msg(old), /too old to save tests\. Update CodeDroid on the phone, then call save_e2e_tests again/);
   for (const e of ["needs_setup", "busy"]) {
     const r = await save(kinds, refuse(JSON.stringify({ error: e, message: `phone says ${e}` })), { app_name: "N" });
     assert.equal(r.isError, true);
