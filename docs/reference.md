@@ -559,6 +559,10 @@ stale when it changes. Exit codes: 0 when saved, 2 for a usage error, a folder t
 file it cannot write, or a `usage.json` it cannot read (the run is still
 in `usage.jsonl` then).
 
+### Save an e2e suite's phone cases
+
+The `save_e2e_tests` tool sends the phone cases of an e2e folder to the phone as private test skills. It needs a CodeDroid app build that has the phone tool `save_tests`. An older app makes it stop with "This phone's CodeDroid is too old to save tests: update it from Google Play."
+
 ### Standalone Claude Code server
 
 ```bash

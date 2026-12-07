@@ -523,34 +523,34 @@
           "properties": {"package": {"type": "string"}, "name": {"type": "string"}},
           "required": ["package", "name"]
         },
-        "source": {"type": "string"},
         "tests": {
-          "type": "array",
           "maxItems": 20,
+          "type": "array",
           "items": {
             "type": "object",
             "properties": {
-              "key": {"type": "string"},
-              "name": {"type": "string"},
+              "expected": {"description": "One outcome per line", "type": "string"},
+              "name": {"description": "Starts with key and ' \u00b7 '", "type": "string"},
               "description": {"type": "string"},
               "prompt": {"type": "string"},
-              "expected": {"type": "string"}
+              "key": {"description": "TC-48", "type": "string"}
             },
-            "required": ["key", "name", "description", "prompt", "expected"]
+            "required": ["key", "name", "prompt"]
           }
-        }
+        },
+        "source": {"type": "string"}
       },
-      "required": ["app", "source", "tests"]
+      "required": ["app", "tests"]
     },
     "name": "save_tests",
-    "description": "Save test cases from a computer's e2e suite as private test skills in the signed-in account, one per case. Create-only: a case whose key is already saved for the app is skipped.",
+    "description": "Save UI test cases as the signed-in user's private test skills for app, one per test, to run later from the device. Create-only: a key the user already has a test for, for this app, is skipped. At most 20 tests a call.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false,
-      "title": "Save tests as skills",
+      "title": "Save tests to the device",
       "destructiveHint": false,
       "readOnlyHint": false
     },
-    "title": "Save tests as skills"
+    "title": "Save tests to the device"
   }
 ]}
