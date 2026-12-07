@@ -55,10 +55,11 @@ ${expected.join("\n")}
 Then clean up: ${s.Cleanup || "nothing"}
 Check each expected line against what you saw. If any expected line did not hold, the test FAILED: end the task as unsuccessful, not as done. Reply with one line per expected line: PASS or FAIL, with the exact words you saw.`);
   const joined = expected.join("\n");
-  if (!expected.length || expected.length > MAX.expectedLines || joined.length > MAX.expected || prompt.length > MAX.prompt) return null;
+  if (!expected.length || expected.length > MAX.expectedLines || Array.from(joined).length > MAX.expected || Array.from(prompt).length > MAX.prompt) return null;
   return {
     key: tc.id,
-    name: cut(clean(`${tc.id} · ${tc.title}`), 100),
+    // Clean the title alone: trimming the whole name would drop the space the phone requires after "<key> ·".
+    name: cut(`${tc.id} · ${clean(tc.title) || "Untitled"}`, 100),
     description: cut(clean(`${feature} · ${tc.priority} · Self-judged: the agent that runs it checks the expected lines. Saved by ${computer} from an e2e suite on ${date}.`), 500),
     prompt,
     expected: joined,
