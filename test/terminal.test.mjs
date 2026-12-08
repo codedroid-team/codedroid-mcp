@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { colorEnabled, marks, pad, palette, stripAnsi, terminal, timeAgo, unicodeEnabled } from "../src/terminal.js";
+import { colorEnabled, fit, marks, pad, palette, stripAnsi, terminal, timeAgo, unicodeEnabled } from "../src/terminal.js";
 
 /** A terminal writing to a buffer, answering from [answers] in turn. */
 function fakeTerminal({ answers = [], tty = false, env = {}, interactive } = {}) {
@@ -87,6 +87,72 @@ function fakeTerminal({ answers = [], tty = false, env = {}, interactive } = {})
   await t.spin("Waiting", async () => null, { done: () => null, long: true });
   await assert.rejects(t.spin("Failing", async () => { throw new Error("no"); }), /no/);
   assert.equal(text(), "│  ✔ Got 42\n│  · Waiting\n│  ✖ no\n");
+}
+
+// ── fit: cut to the width, escape codes not counted, colors reset after the cut ──
+{
+  const c = palette(true);
+  assert.equal(fit("short", 10), "short");
+  assert.equal(fit("abcdefghij", 5), "abcd…\x1b[0m");
+  assert.equal(stripAnsi(fit(`${c.bold("abc")}defgh`, 6)), "abcde…");
+  assert.equal(fit("abc", undefined), "abc", "no width, no cut");
+}
+
+// ── spin in a terminal: one line redrawn in place, never wider than the terminal ──
+/** A terminal [columns] wide, its output collected. */
+function ttyTerminal(columns = 30, { answers = [] } = {}) {
+  const out = new PassThrough();
+  out.isTTY = true;
+  out.columns = columns;
+  const chunks = [];
+  out.on("data", (chunk) => chunks.push(String(chunk)));
+  const input = new PassThrough();
+  const t = terminal({ out, input, env: {}, platform: "darwin", interactive: answers.length > 0 });
+  for (const answer of answers) setTimeout(() => input.write(`${answer}\n`), 200);
+  return { t, text: () => chunks.join("") };
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+{
+  const { t, text } = ttyTerminal();
+  await t.spin("Connecting to motorola moto g power - 2025 · tap Allow if it asks", () => wait(300), { done: () => null });
+  const frames = text().split(/\r\x1b\[2K/).filter(Boolean);
+  assert.ok(frames.length >= 2, "the spinner turned");
+  for (const frame of frames) assert.ok(stripAnsi(frame).length <= 29, `a frame fits the width: ${JSON.stringify(frame)}`);
+  assert.ok(!text().includes("\n"), "no new line while it spins");
+}
+
+// ── spin: the text changes in place, a line written meanwhile goes above it, a failure says why ──
+{
+  const { t, text } = ttyTerminal(80);
+  await t.spin("Setting up", async (status) => {
+    status("Installing");
+    await wait(150);
+    t.body("a line meanwhile");
+    await wait(150);
+  }, { done: () => "Set up" });
+  const lines = stripAnsi(text()).split("\n");
+  assert.match(lines[0], /│ {2}a line meanwhile$/, "the line is written over the spinner's");
+  assert.match(text(), /Installing/);
+  assert.match(lines.at(-2), /│ {2}✔ Set up$/);
+  await assert.rejects(t.spin("Quiet failure", async () => { throw new Error("hidden"); }, { failed: () => null }));
+  assert.ok(!text().includes("hidden"), "failed: null leaves no line");
+}
+
+// ── spin: a question while it turns stops it, and it turns again after the answer ──
+{
+  const { t, text } = ttyTerminal(80, { answers: ["y"] });
+  const answer = await t.spin("Setting up", () => t.confirm("Install?"), { done: () => null });
+  assert.equal(answer, true);
+  const [before, after] = stripAnsi(text()).split("? Install? (Y/n)");
+  assert.ok(before.endsWith("\x1b[0J│  ") && before.includes("Setting up\r\x1b[2K"), "the spinner's line is cleared for the question");
+  assert.match(after, /\n│ {2}◒ Setting up\r\x1b\[2K$/, "it turns again after the answer, then clears");
+}
+
+// ── spin piped with long: the text and each change of it, one line each ──
+{
+  const { t, text } = fakeTerminal();
+  await t.spin("Setting up", async (status) => status("Installing"), { done: () => null, long: true });
+  assert.equal(text(), "│  · Setting up\n│  · Installing\n");
 }
 
 // ── interactive without raw mode: confirm reads y, n and Enter; select takes a number ──

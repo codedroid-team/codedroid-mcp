@@ -121,8 +121,9 @@ function describeClaudePlugin(plugin, home) {
   const version = plugin?.version;
   const behind = version && compareVersions(version, VERSION) < 0;
   const auto = claudeMarketplaces(home)?.[MARKETPLACE]?.autoUpdate === true;
-  const update = !behind ? "" : auto ? `, ${VERSION} arrives with the next Claude Code start` : `, this is ${VERSION}: run claude plugin update ${PLUGIN}`;
-  return `has the CodeDroid plugin${version ? ` ${version}` : ""}${update}, auto-update ${auto ? "on" : "off"}`;
+  const has = `has the CodeDroid plugin${version ? ` ${version}` : ""}`;
+  if (!behind) return `${has}, auto-update ${auto ? "on" : "off"}`;
+  return auto ? `${has}, updates to ${VERSION} when Claude Code next starts` : `${has}, to update to ${VERSION}: claude plugin update ${PLUGIN}`;
 }
 
 /**

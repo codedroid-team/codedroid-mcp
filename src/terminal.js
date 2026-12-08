@@ -52,6 +52,26 @@ export function stripAnsi(line) {
   return String(line).replace(/\x1b\[[0-9;]*m/g, "");
 }
 
+/**
+ * [line] cut to [width] columns, counting none of its escape codes, with an ellipsis where it was
+ * cut and the colors reset after it.
+ */
+export function fit(line, width) {
+  if (!(width > 0) || stripAnsi(line).length <= width) return line;
+  let out = "";
+  let shown = 0;
+  for (const part of String(line).split(/(\x1b\[[0-9;]*m)/)) {
+    if (part.startsWith("\x1b[")) {
+      out += part;
+      continue;
+    }
+    const room = width - 1 - shown;
+    out += part.slice(0, Math.max(0, room));
+    shown += Math.min(part.length, Math.max(0, room));
+  }
+  return `${out}…${ESC}0m`;
+}
+
 /** [text] padded with spaces to [width] columns, counting none of its escape codes. */
 export function pad(text, width) {
   return `${text}${" ".repeat(Math.max(0, width - stripAnsi(text).length))}`;
@@ -83,8 +103,15 @@ export function terminal({ out = process.stdout, input = process.stdin, env = pr
   const tty = !!out.isTTY;
   const canAsk = interactive ?? (!!input.isTTY && tty);
   const write = (text) => out.write(text);
-  const line = (text = "") => write(`${text}\n`);
   const gutter = `${c.gray(m.bar)}  `;
+  // The spinner turning now, if any: a line written meanwhile goes above it, and a question stops it.
+  let spinner = null;
+  const clearLine = () => write(`\r${ESC}2K`);
+  const line = (text = "") => {
+    if (spinner) clearLine();
+    write(`${text}\n`);
+    if (spinner) write(spinner.render());
+  };
 
   const t = {
     c,
@@ -113,12 +140,22 @@ export function terminal({ out = process.stdout, input = process.stdin, env = pr
     /** The answer to [question] on a line of its own; [fallback] when nothing can be asked. */
     async ask(question, fallback = "") {
       if (!canAsk) return fallback;
+      const paused = spinner;
+      if (paused) {
+        paused.stop();
+        clearLine();
+        spinner = null;
+      }
       const rl = createInterface({ input, output: out });
       try {
         const answer = await new Promise((resolve) => rl.question(`${gutter}${c.cyan(m.ask)} ${c.bold(question)} `, resolve));
         return answer.trim();
       } finally {
         rl.close();
+        if (paused) {
+          spinner = paused;
+          paused.start();
+        }
       }
     },
 
@@ -148,38 +185,62 @@ export function terminal({ out = process.stdout, input = process.stdin, env = pr
     },
 
     /**
-     * Runs [work] with [text] shown and a spinner turning meanwhile; the line is replaced by
-     * [done]'s (a function of the result, or a string; null for no line). A failure leaves a red
-     * line with the error's message, and rethrows. Outside a terminal there is no spinner: [text]
-     * is printed once when [long] says the wait is worth a line in a log.
+     * Runs [work] with [text] shown and a spinner turning meanwhile, one line redrawn in place and
+     * cut to the terminal's width (a line that wrapped would leave a copy at every turn). [work]
+     * gets a function that changes the text. The line is replaced by [done]'s (a function of the
+     * result, or a string; null for no line). A failure leaves a red line with [failed]'s text
+     * (the error's message by default; null for none) and rethrows. Outside a terminal there is
+     * no spinner: the text is printed, and each change of it, when [long] says the wait is worth
+     * a line in a log.
      */
-    async spin(text, work, { done = () => text, long = false } = {}) {
+    async spin(text, work, { done = () => text, failed = (e) => e.message, long = false } = {}) {
+      const previous = spinner;
       let frame = 0;
-      let timer;
-      const show = () => `${gutter}${c.cyan(m.spinner[frame])} ${text}`;
+      let timer = null;
+      const me = {
+        render: () => fit(`${gutter}${c.cyan(m.spinner[frame])} ${text}`, (out.columns ?? 80) - 1),
+        start: () => {
+          write(me.render());
+          timer = setInterval(() => {
+            frame = (frame + 1) % m.spinner.length;
+            clearLine();
+            write(me.render());
+          }, 120);
+        },
+        stop: () => clearInterval(timer),
+      };
+      const status = (next) => {
+        if (next === text) return;
+        text = next;
+        if (!tty && long) t.body(`${m.bullet} ${text}`);
+      };
       if (tty) {
-        write(show());
-        timer = setInterval(() => {
-          frame = (frame + 1) % m.spinner.length;
-          write(`\r${ESC}2K${show()}`);
-        }, 120);
+        if (previous) {
+          previous.stop();
+          clearLine();
+        }
+        spinner = me;
+        me.start();
       } else if (long) {
         t.body(`${m.bullet} ${text}`);
       }
-      const clear = () => {
-        if (!timer) return;
-        clearInterval(timer);
-        write(`\r${ESC}2K`);
+      const end = () => {
+        if (!tty) return;
+        me.stop();
+        clearLine();
+        spinner = previous;
+        if (previous) previous.start();
       };
       try {
-        const result = await work();
-        clear();
+        const result = await work(status);
+        end();
         const final = typeof done === "function" ? done(result) : done;
         if (final !== null && final !== undefined) t.ok(final);
         return result;
       } catch (e) {
-        clear();
-        t.fail(e.message);
+        end();
+        const message = failed(e);
+        if (message !== null && message !== undefined) t.fail(message);
         throw e;
       }
     },

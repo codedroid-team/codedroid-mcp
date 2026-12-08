@@ -285,6 +285,8 @@ npx -y @codedroid/mcp setup ABCD-EFGH
 `setup` walks through three numbered steps in the terminal, asking before each change, with
 colors when stdout is a terminal (`NO_COLOR` turns them off, `FORCE_COLOR` on). `--yes`, or no
 terminal, answers every question with yes and prints the same text with no colors, for scripts.
+Each wait (looking for phones, the browser sign-in, setting a phone up, connecting) is one spinner
+line, cut to the terminal's width and gone when the wait is over; a script gets a plain line instead.
 
 **1. Coding clients.** It lists the supported clients it finds and asks: add CodeDroid to all of
 them, choose one by one (a yes/no per client), or stop setup (confirmed first; nothing has
@@ -340,10 +342,10 @@ the one device it names.
 Then it lists every phone this computer reaches, the account's and the paired ones, one line per
 phone: online first, then the ones offline (with when the server last saw them, once it says), with
 a short id. A phone set up again (reinstalled, reset) registers under a new id, so the entries an
-earlier install left behind are folded under the phone that is online now, as `+2 older entries`.
+earlier install left behind are folded under the phone that is online now.
 It asks about each phone in turn, `Connect to Pixel 8?`, and connects to one phone at a time,
-which is when a phone asks, the first time, whether to allow this computer: `setup` names it and
-says to tap **Allow**, then says whether it connected. An offline phone is asked about with no as
+which is when a phone asks, the first time, whether to allow this computer: the spinner names the
+phone and says to tap **Allow**, then gives way to whether it connected. An offline phone is asked about with no as
 the default; yes waits for it to come online. At the end it offers to forget the older USB
 pairings; the older entries on the account stay there, harmless. With `--yes`, or outside a
 terminal, every phone is connected to. Signed in with no phone on the account yet, it waits up to

@@ -283,10 +283,10 @@ try {
     fs.writeFileSync(file, JSON.stringify({ codedroid: { source: {} } }));
     const listing = (version) => ({ "claude plugin list --json": { ok: true, stdout: JSON.stringify([{ id: "codedroid@codedroid", version }]) } });
     const claude = (answers) => clients({ home, env: {}, run: fakeRun(answers).run }).find((c) => c.id === "claude-code");
-    assert.deepEqual(claude(listing("0.1.3")).setup(), { status: "updated", detail: `has the CodeDroid plugin 0.1.3, ${VERSION} arrives with the next Claude Code start, auto-update on` });
+    assert.deepEqual(claude(listing("0.1.3")).setup(), { status: "updated", detail: `has the CodeDroid plugin 0.1.3, updates to ${VERSION} when Claude Code next starts` });
     assert.equal(claude(listing("0.1.3")).setup().status, "present", "and then nothing to do");
     fs.writeFileSync(file, JSON.stringify({ codedroid: { autoUpdate: false } }));
-    assert.equal(claude(listing("0.1.3")).check().detail, `has the CodeDroid plugin 0.1.3, this is ${VERSION}: run claude plugin update codedroid@codedroid, auto-update off`);
+    assert.equal(claude(listing("0.1.3")).check().detail, `has the CodeDroid plugin 0.1.3, to update to ${VERSION}: claude plugin update codedroid@codedroid`);
     assert.equal(claude(listing(VERSION)).setup().detail, `has the CodeDroid plugin ${VERSION}, auto-update off`);
     // A fresh install turns it on too, once claude has recorded the marketplace.
     fs.writeFileSync(file, JSON.stringify({ codedroid: { source: {} } }));

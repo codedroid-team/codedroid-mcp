@@ -11,6 +11,7 @@
  * With --yes, or outside a terminal, nothing is asked: every client is set up and every phone
  * connected, as a script expects. The text is the same, without colors.
  */
+import os from "os";
 import { fetchDevices, login } from "./account.js";
 import { DEFAULT_SERVER, deviceKey, pair, readAccount, readHosts, readPairings, saveHosts } from "./host.js";
 import { findPhones, setUpPhones } from "./phone-setup.js";
@@ -45,6 +46,8 @@ const GO_FURTHER = [
 class Stopped extends Error {}
 
 const shortId = (key) => String(key ?? "").slice(0, 8);
+/** [text] with the home directory as ~, so a path fits on the line. */
+const tilde = (text) => String(text).replaceAll(os.homedir(), "~");
 
 /** The result statuses of a client's setup, each with its mark. */
 const CLIENT_MARKS = { added: "ok", updated: "ok", present: "dot", skipped: "warn", failed: "fail" };
@@ -97,7 +100,7 @@ async function stepClients(t, args, { all = clients() } = {}) {
     } catch (e) {
       result = { status: "failed", detail: `failed: ${e.message}. Add the server by hand: ${MANUAL_SETUP}` };
     }
-    const label = `${pad(c.bold(client.name), width)}  ${result.detail}`;
+    const label = `${pad(c.bold(client.name), width)}  ${tilde(result.detail)}`;
     const mark = CLIENT_MARKS[result.status] ?? "dot";
     if (mark === "dot") t.body(`${t.dot(true)} ${label}`);
     else t[mark](label);
@@ -115,7 +118,7 @@ async function stepAccount(t, args) {
   let account = readAccount();
   if (account) {
     t.ok(`Signed in as ${c.bold(account.email ?? "your account")}.`);
-    t.note(`Every phone signed in to CodeDroid with this account is reached. To switch accounts: ${c.cyan("npx -y @codedroid/mcp logout")}`);
+    t.note(`To switch accounts: ${c.cyan("npx -y @codedroid/mcp logout")}`);
     t.blank();
     return account;
   }
@@ -124,14 +127,13 @@ async function stepAccount(t, args) {
     t.blank();
     return null;
   }
-  t.body("Signing in links this computer to the phones that use the same Google account in CodeDroid.");
-  if (!(await t.confirm("Sign in with Google now?"))) {
+  if (!(await t.confirm("Sign in with Google to reach your phones?"))) {
     t.note(`Skipped. Later: ${c.cyan(LOGIN_CMD)}`);
     t.blank();
     return null;
   }
   try {
-    account = await login({ server: args.server ?? DEFAULT_SERVER, log: (line) => t.body(line), highlight: (code) => c.bold(c.cyan(code)) });
+    account = await login({ server: args.server ?? DEFAULT_SERVER, ...loginOutput(t) });
     t.ok(`Signed in as ${c.bold(account.email ?? "your account")}.`);
   } catch (e) {
     t.fail(`Not signed in: ${e.message}`);
@@ -140,21 +142,31 @@ async function stepAccount(t, args) {
   return account;
 }
 
+/** How login talks at [t]: its lines in the gutter, the code to check bold, a spinner while it waits. */
+export function loginOutput(t) {
+  const { c } = t;
+  return {
+    log: (line) => t.body(line),
+    highlight: (code) => c.bold(c.cyan(code)),
+    waiting: (work) => t.spin("Waiting for you to sign in", work, { done: () => null, failed: () => null }),
+  };
+}
+
 /**
  * The phones on adb, set up one by one as the person agrees: returns the hosts it reached, and
  * the next step when one was not set up. Outside a terminal every phone is set up, and CodeDroid
  * installed only with --yes.
  */
 async function stepAdbPhones(t, args) {
-  const { c, m } = t;
-  const found = await findPhones();
+  const { c } = t;
+  const found = await t.spin("Looking for phones on adb", () => findPhones(), { done: () => null });
   const devices = found.phones ?? [];
   if (!devices.length) {
     const reason = found.problem ?? "No phone on adb.";
     t.note(/not found|not on PATH|install/i.test(reason) ? `No phone over USB: ${reason}` : reason === "No phone on adb." ? "No phone on USB or Wireless debugging (adb)." : reason);
     return { reached: [], steps: [], found: false };
   }
-  t.body(`On adb: ${devices.length === 1 ? "one device" : `${devices.length} devices`}.`);
+  t.body(`On adb (USB or Wireless debugging):`);
   for (const p of devices) {
     const name = p.model ? `${c.bold(p.model)} ${c.dim(p.serial)}` : c.bold(p.serial);
     t.body(`${t.dot(!p.problem)} ${name}  ${c.dim(p.problem ?? (p.installed ? "CodeDroid installed" : "CodeDroid not installed"))}`);
@@ -174,12 +186,23 @@ async function stepAdbPhones(t, args) {
     t.note("No phone on adb set up.");
     return { reached: [], found: true, steps: usable.length ? [`Set up a phone on USB later: ${SETUP_CMD}`] : [`Fix what is said above, then run setup again: ${SETUP_CMD}`] };
   }
-  const results = await setUpPhones({
-    phones: toSetUp,
-    log: (line) => t.body(`${m.bullet} ${line}`),
-    // Never unasked: without a terminal to ask in, only --yes installs (agents have codedroid_setup_phone).
-    confirmInstall: async (model) => install ?? (await t.confirm(`Install CodeDroid on ${model} and set it up?`, { fallback: false })),
-  });
+  let results;
+  try {
+    results = await t.spin(
+      `Setting up ${joinNames(chosen.map((p) => p.label))}`,
+      (status) =>
+        setUpPhones({
+          phones: toSetUp,
+          log: status,
+          // Never unasked: without a terminal to ask in, only --yes installs (agents have codedroid_setup_phone).
+          confirmInstall: async (model) => install ?? (await t.confirm(`Install CodeDroid on ${model} and set it up?`, { fallback: false })),
+        }),
+      { done: () => null, long: true },
+    );
+  } catch {
+    process.exitCode = 1;
+    return { reached: [], found: true, steps: [`Fix what is said above, then run setup again: ${SETUP_CMD}`] };
+  }
   const reached = [];
   let notInstalled = false;
   let failed = false;
@@ -240,8 +263,7 @@ function phoneLine(t, group) {
   const state = group.online ? c.green("online") : first.online === null ? c.dim("paired, not seen yet") : c.dim("offline");
   const when = first.lastSeen && !group.online ? c.dim(`, last seen ${timeAgo(first.lastSeen, group.now)}`) : "";
   const ids = c.dim(group.main.map((e) => shortId(e.key)).join(", "));
-  const older = group.older.length ? c.dim(`  +${group.older.length} older ${group.older.length === 1 ? "entry" : "entries"}`) : "";
-  return `${t.dot(group.online)} ${pad(c.bold(group.model), 30)}  ${pad(state + when, 26)}  ${ids}${older}`;
+  return `${t.dot(group.online)} ${pad(c.bold(group.model), 30)}  ${pad(state + when, 26)}  ${ids}`;
 }
 
 /**
@@ -257,7 +279,7 @@ async function connectEach(t, entries, { daemonClient }) {
     for (const entry of entries) {
       const name = entry.model;
       const status = await t.spin(
-        `Connecting to ${c.bold(name)}${entry.online === false ? " (offline: waiting for it to come online)" : ""}. If it asks whether to allow this computer, tap ${c.bold("Allow")}.`,
+        `${entry.online === false ? "Waiting for" : "Connecting to"} ${c.bold(name)} ${c.gray(`· tap ${c.bold("Allow")} if it asks`)}`,
         async () => {
           const result = await client.callTool({ name: "codedroid_status", arguments: { device: entry.key } }, undefined, { timeout: CONNECT_TIMEOUT_MS });
           return JSON.parse(result.content?.[0]?.text ?? "{}");
@@ -309,7 +331,7 @@ export async function stepConnect(t, args, { daemonClient, reached = [], account
   // The list is for the asking; a script connects to every phone, and the daemon refreshes it itself.
   if (account && !account.fromEnv && t.interactive) {
     try {
-      listed = await fetchDevices(account);
+      listed = await t.spin("Looking up your phones", () => fetchDevices(account), { done: () => null, failed: () => null });
     } catch (e) {
       t.warn(`Could not list the phones on your account: ${e.message}`);
     }
@@ -328,9 +350,6 @@ export async function stepConnect(t, args, { daemonClient, reached = [], account
   const olderPairings = groups.flatMap((g) => g.older.filter((e) => !e.host.account));
   t.body(`${groups.length === 1 ? "One phone" : `${groups.length} phones`}, ${groups.filter((g) => g.online).length} online:`);
   for (const group of groups) t.body(phoneLine(t, group));
-  if (groups.some((g) => g.older.length)) {
-    t.note("Older entries were left by earlier installs of CodeDroid on these phones.");
-  }
   // Which to connect to: just-reached phones without asking, then each other phone, one at a time.
   const candidates = groups.map((g) => g.main[0]);
   let chosen;
@@ -414,7 +433,6 @@ export async function runSetup(t, args, { daemonClient, code = null, allClients 
   const { c } = t;
   t.line();
   t.intro(`${c.bold("CodeDroid setup")} ${c.gray(`v${VERSION}`)}`);
-  t.note("Connects your coding agents to your Android phones, in three steps: clients, account, phones.");
   t.blank();
   const steps = [];
   try {

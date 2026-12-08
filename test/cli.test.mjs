@@ -456,7 +456,7 @@ esac
     assert.equal(setup.code, 1, "a device not set up fails setup");
     assert.match(
       setup.stdout,
-      /^│ {2}On adb: 3 devices\.\n│ {2}● Galaxy Tab S9 TAB1 {2}CodeDroid installed\n│ {2}● Galaxy Tab S9 TAB2 {2}CodeDroid installed\n│ {2}○ TAB3 {2}Accept the USB debugging prompt on the phone, then run this again\.$/m,
+      /^│ {2}On adb \(USB or Wireless debugging\):\n│ {2}● Galaxy Tab S9 TAB1 {2}CodeDroid installed\n│ {2}● Galaxy Tab S9 TAB2 {2}CodeDroid installed\n│ {2}○ TAB3 {2}Accept the USB debugging prompt on the phone, then run this again\.$/m,
     );
     assert.match(setup.stdout, /^│ {2}✖ Galaxy Tab S9 \(TAB1\) {2}Turn on Allow computers to connect/m);
     assert.match(setup.stdout, /^│ {2}✖ Galaxy Tab S9 \(TAB2\) {2}Turn on Allow computers to connect/m);

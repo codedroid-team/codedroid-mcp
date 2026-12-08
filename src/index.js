@@ -278,16 +278,17 @@ async function main() {
     if (args.ci) return runCiLogin({ server: args.server, browser: !args["no-browser"] });
     const { login } = await import("./account.js");
     const { DEFAULT_SERVER } = await import("./host.js");
-    const { finishLogin } = await import("./setup-cli.js");
+    const { finishLogin, loginOutput } = await import("./setup-cli.js");
     const t = await guidedTerminal(args);
     t.blank();
     t.heading(1, "Your account");
-    const account = await login({
-      server: args.server ?? DEFAULT_SERVER,
-      log: (line) => t.body(line),
-      open: !args["no-browser"],
-      highlight: (code) => t.c.bold(t.c.cyan(code)),
-    });
+    let account;
+    try {
+      account = await login({ server: args.server ?? DEFAULT_SERVER, open: !args["no-browser"], ...loginOutput(t) });
+    } catch (e) {
+      t.fail(`Not signed in: ${e.message}`);
+      process.exit(1);
+    }
     t.ok(`Signed in as ${t.c.bold(account.email ?? "your account")}.`);
     // Connect now, so each phone asks to allow this computer while the person is here, not on
     // their agent's first call. A running daemon reads the account on its next request.
