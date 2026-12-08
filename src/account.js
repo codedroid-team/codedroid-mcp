@@ -241,7 +241,7 @@ async function get(account, path, { fetch, home, now, save, timeout = 15_000 }) 
 }
 
 /**
- * The account's phones from the server, [{id, model, linked}], kept in host.json as the account's
+ * The account's phones from the server, [{id, model, linked, last_seen?}], kept in host.json as the account's
  * (unless [save] is false or the account came from the environment).
  */
 export async function fetchDevices(account, { fetch = globalThis.fetch, home = os.homedir(), now = Date.now, save = true } = {}) {
@@ -252,7 +252,10 @@ export async function fetchDevices(account, { fetch = globalThis.fetch, home = o
   if (status !== 200 || !Array.isArray(body?.devices)) {
     throw new Error(`The CodeDroid server at ${account.server} could not list the account's phones (HTTP ${status}).`);
   }
-  const devices = body.devices.filter((d) => d?.id).map((d) => ({ id: String(d.id), model: d.model ?? null, linked: !!d.linked }));
+  // last_seen: when the server last heard from the phone, once it says (setup lists phones by it).
+  const devices = body.devices
+    .filter((d) => d?.id)
+    .map((d) => ({ id: String(d.id), model: d.model ?? null, linked: !!d.linked, ...(d.last_seen ? { last_seen: d.last_seen } : {}) }));
   account.devices = devices;
   if (body.account && !account.email) account.email = body.account;
   if (save && !account.fromEnv) saveAccount(account, { home });

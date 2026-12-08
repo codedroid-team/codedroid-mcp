@@ -282,7 +282,13 @@ npx -y @codedroid/mcp setup --client=cursor,vscode --yes
 npx -y @codedroid/mcp setup ABCD-EFGH
 ```
 
-`setup` adds CodeDroid to every supported client it finds, after one confirmation:
+`setup` walks through three numbered steps in the terminal, asking before each change, with
+colors when stdout is a terminal (`NO_COLOR` turns them off, `FORCE_COLOR` on). `--yes`, or no
+terminal, answers every question with yes and prints the same text with no colors, for scripts.
+
+**1. Coding clients.** It lists the supported clients it finds and asks: add CodeDroid to all of
+them, choose one by one (a yes/no per client), or stop setup (confirmed first; nothing has
+changed yet). Each client's outcome gets a line:
 
 | Client | `--client` | What `setup` does |
 | --- | --- | --- |
@@ -302,15 +308,18 @@ marketplace, which Claude Code leaves off for a marketplace that is not Anthropi
 have set it yourself under **Marketplaces** in `/plugin`. `setup` leaves a
 client alone when it already has a `codedroid` server from somewhere else. It keeps a config's
 comments and formatting, and never rewrites a config file it can't parse. `--client` sets up only the listed clients,
-even ones it didn't detect. `--yes` skips the confirmation. With a pairing code, `setup` also pairs,
-like `pair`.
+even ones it didn't detect. With a pairing code, `setup` also pairs, like `pair`.
 
-Without a code, `setup` first signs this computer in ([the account](#sign-in-the-account)), unless
-it already is, `--no-login` is passed, or there is no terminal. Then it sets up every phone on adb
-(USB or Wireless debugging), each one this way:
+**2. Your account.** Signed in already, it says as whom. Otherwise it offers to sign this computer
+in ([the account](#sign-in-the-account)), unless `--no-login` is passed or there is no terminal.
+
+**3. Phones.** First the phones on adb (USB or Wireless debugging), each listed with its model,
+serial and whether CodeDroid is on it, and each asked about (`Set up Pixel 8, installing CodeDroid
+on it?`); outside a terminal all are set up, and CodeDroid installed only with `--yes`. Each one
+goes this way:
 
 1. Installs CodeDroid from get.codedroid.com if it is missing, and checks the download against the
-   published SHA-256. It asks first. Outside a terminal it installs only with `--yes`.
+   published SHA-256.
 2. Turns on CodeDroid's accessibility service, keyboard and permissions over adb, as the USB
    install on get.codedroid.com does. Android's restricted settings don't apply to this.
 3. Signs the phone in. Signed in on the computer, it asks the server for a one-time code and hands
@@ -321,26 +330,31 @@ it already is, `--no-login` is passed, or there is no terminal. Then it sets up 
    to sign in on the phone.
 4. Reaches the phone. On your account, there is nothing to pair: `setup` waits for the phone to
    register and connects. A phone signed in as another account, or an older CodeDroid, is paired
-   instead: CodeDroid hands adb a pairing code, so you don't type one. Then it connects, and you
-   tap **Allow** on the phone.
+   instead: CodeDroid hands adb a pairing code, so you don't type one.
 
-With several devices on adb, `setup` lists each with its model, serial and whether CodeDroid is
-on it, then asks once: `Set up all 3, installing CodeDroid on each? [Y/n/pick]`. `pick` asks about
-each device in turn. Outside a terminal it sets up all of them, and installs CodeDroid only with
-`--yes`. It sets them up side by side, downloading CodeDroid once for all of them, and names each
-device in what it says, with its serial when another device is the same model. A device it can't
-set up (an unaccepted USB debugging prompt, offline) is reported with what to do, and the others are
-set up anyway. Then it connects to every phone it reached. `CODEDROID_SERIAL` sets up the one device
-it names. With no phone on adb, or no adb, `setup` connects to the account's phones, or says how to
-sign in. Signed in with no
-phone on the account yet, it waits up to ten minutes in a terminal for one to come online (CodeDroid
-installed and signed in on it) and connects to it. Connecting is when a phone asks, the first time,
-whether to allow this computer: `setup` names the phones to tap **Allow** on, then says which
-connected. It succeeds when one did, and names any old pairing that did not. If the phone removed
-this computer, `setup` pairs it again. Signing in and pairing over USB need a CodeDroid version that
-has them; older ones are told to update.
-`setup` exits with 1 when a phone on adb isn't set up (signed out, declined outside a terminal,
-failed, or a device it couldn't use).
+Phones are set up side by side, downloading CodeDroid once for all of them, and each is named in
+what it says, with its serial when another device is the same model. A device it can't set up (an
+unaccepted USB debugging prompt, offline) is reported with what to do. `CODEDROID_SERIAL` sets up
+the one device it names.
+
+Then it lists every phone this computer reaches, the account's and the paired ones, one line per
+phone: online first, then the ones offline (with when the server last saw them, once it says), with
+a short id. A phone set up again (reinstalled, reset) registers under a new id, so the entries an
+earlier install left behind are folded under the phone that is online now, as `+2 older entries`.
+It asks about each phone in turn, `Connect to Pixel 8?`, and connects to one phone at a time,
+which is when a phone asks, the first time, whether to allow this computer: `setup` names it and
+says to tap **Allow**, then says whether it connected. An offline phone is asked about with no as
+the default; yes waits for it to come online. At the end it offers to forget the older USB
+pairings; the older entries on the account stay there, harmless. With `--yes`, or outside a
+terminal, every phone is connected to. Signed in with no phone on the account yet, it waits up to
+ten minutes in a terminal for one to come online (CodeDroid installed and signed in on it) and
+connects to it.
+
+**Next steps.** It ends with what is left to do, numbered: restart the clients it changed, fix
+what it said, sign in or install CodeDroid on a phone, then prompts to try with the coding agent
+and where to go from them (`/app-e2e`, `screencast`, `doctor`). `setup` exits with 1 when a client
+could not be set up, a phone on adb isn't set up (signed out, declined outside a terminal, failed,
+or a device it couldn't use), or no phone connected.
 
 ### Quality report for an app's e2e folder
 
