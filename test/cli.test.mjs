@@ -23,13 +23,18 @@ import { VERSION } from "../src/version.js";
 const indexPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "codedroid-cli-"));
 
+/** The last of setup's next steps, numbered [n]: the prompts to try. */
+const askStep = (n) =>
+  `  ${n}. Ask your coding agent: "Read the screen on my phone and describe what is open."\n` +
+  `     Then give it real work: "Test my app's sign-up flow on my phone end to end and fix whatever breaks."\n`;
+
 /** A home and environment of its own, isolated from real pairing and daemon state. */
 function sandbox(name) {
   const home = path.join(root, name);
   fs.mkdirSync(path.join(home, "tmp"), { recursive: true });
   // No adb unless a test brings its own: a daemon would otherwise reach a real phone on this computer's.
   const env = { ...process.env, HOME: home, TMPDIR: path.join(home, "tmp"), ADB: path.join(home, "no-adb") };
-  for (const key of ["XDG_RUNTIME_DIR", "CODEDROID_MCP_ADB", "CODEDROID_MCP_PORT"]) delete env[key];
+  for (const key of ["XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "CODEDROID_MCP_ADB", "CODEDROID_MCP_PORT"]) delete env[key];
   return { home, env };
 }
 
@@ -447,9 +452,76 @@ esac
     assert.match(setup.stdout, /^Galaxy Tab S9 \(TAB1\): Turn on Allow computers to connect/m);
     assert.match(setup.stdout, /^Galaxy Tab S9 \(TAB2\): Turn on Allow computers to connect/m);
     assert.match(setup.stdout, /^TAB3: Accept the USB debugging prompt/m);
+    assert.ok(
+      setup.stdout.endsWith(
+        "\nNext steps:\n  1. Restart Zed to load CodeDroid.\n  2. Fix what is said above, then run setup again: npx -y @codedroid/mcp setup\n" + askStep(3),
+      ),
+      setup.stdout,
+    );
     const asked = fs.readFileSync(path.join(home, "adb.log"), "utf8");
     assert.ok(asked.includes("TAB1 content query") && asked.includes("TAB2 content query"), "both tablets are set up");
     assert.ok(!asked.includes("TAB3"), "the unauthorized device is left alone");
+  }
+
+  // ── setup with no phone ends with the next steps, from restarting the client to the first prompt ──
+  {
+    const { home, env } = sandbox("setup-no-phone");
+    const args = ["setup", "--client=zed", "--yes", "--no-login", `--port=${await freePort()}`];
+    const fresh = await cli(args, env);
+    assert.equal(fresh.code, 0, fresh.stderr);
+    assert.ok(
+      fresh.stdout.endsWith(
+        "\nNext steps:\n  1. Restart Zed to load CodeDroid.\n" +
+          "  2. Install CodeDroid on your phone, sign in with your Google account and turn on Accessibility:\n     https://play.google.com/store/apps/details?id=com.codedroid.agent\n" +
+          "  3. Sign this computer in with the same account: npx -y @codedroid/mcp login\n" +
+          askStep(4),
+      ),
+      fresh.stdout,
+    );
+
+    // Signed in with no phone on the account, Zed already set up: no restart, and the account's email.
+    fs.mkdirSync(path.join(home, ".codedroid"), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(home, ".codedroid", "host.json"),
+      JSON.stringify({ account: { server: "https://orchestrator.example", refresh_token: "r", email: "me@example.com", devices: [] } }),
+      { mode: 0o600 },
+    );
+    const again = await cli(args, env);
+    assert.equal(again.code, 0, again.stderr);
+    assert.ok(
+      again.stdout.endsWith(
+        "\nNext steps:\n  1. Install CodeDroid on your phone, sign in as me@example.com, turn on Accessibility, and tap Allow when it asks to allow this computer:\n     https://play.google.com/store/apps/details?id=com.codedroid.agent\n" + askStep(2),
+      ),
+      again.stdout,
+    );
+  }
+
+  // ── setup from a script leaves a phone without CodeDroid alone, fails, and says how to install it ──
+  {
+    const { home, env } = sandbox("setup-not-installed");
+    const fakeAdb = path.join(home, "fake-adb");
+    fs.writeFileSync(
+      fakeAdb,
+      `#!/bin/sh
+if [ "$1" = "devices" ]; then printf 'List of devices attached\\nP1\\tdevice\\n\\n'; exit 0; fi
+shift 3
+case "$*" in
+  "am get-current-user") echo 0 ;;
+  "getprop ro.product.model") echo "Pixel 8" ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const setup = await cli(["setup", "--client=zed", "--no-login", `--port=${await freePort()}`], { ...env, ADB: fakeAdb });
+    assert.equal(setup.code, 1, setup.stdout);
+    assert.match(setup.stdout, /^CodeDroid is not on Pixel 8\.$/m);
+    assert.ok(
+      setup.stdout.endsWith(
+        "\nNext steps:\n  1. Restart Zed to load CodeDroid.\n  2. Run setup again and let it install CodeDroid: npx -y @codedroid/mcp setup --yes\n" + askStep(3),
+      ),
+      setup.stdout,
+    );
   }
 
   // ── doctor says what to fix and exits 1 ──
