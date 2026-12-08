@@ -54,7 +54,7 @@ several users (a Googlebook runs as user 10), adb's `settings`, `content`, `pm g
   rather than filtering by process id.
 - Errors: `logcat -d -t 300 *:E`; one app's lines: `shell pidof <package>`, then
   `logcat -d --pid=<pid>`.
-- ANRs: `shell logcat -d -b system | grep -A5 "ANR in"` (after `shell`, the pipe runs on the phone).
+- ANRs: `shell logcat -d -b system | grep -A5 "ANR in"` (the pipe runs on the phone).
 
 ## 5. Instrumentation tests
 

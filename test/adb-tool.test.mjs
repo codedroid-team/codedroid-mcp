@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { adbArgv, createAdbTool, MAX_OUTPUT_CHARS } from "../src/adb-tool.js";
+import { adbArgv, createAdbTool, MAX_OUTPUT_CHARS, phoneCommand } from "../src/adb-tool.js";
 
 /** Records every invocation and replays a canned result. */
 function makeRunner(impl) {
@@ -586,6 +586,146 @@ const instrumented = (output) => createAdbTool({ run: makeRunner(() => ({ stdout
 for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)"], ["shell cat log.txt", "INSTRUMENTATION_CODE: -1"], [`${am} | grep STATUS_CODE`, "INSTRUMENTATION_STATUS_CODE: 1"]]) {
   const result = await createAdbTool({ run: makeRunner(() => ({ stdout: output, stderr: "" })), env: {} }).handler({ command });
   assert.equal(result.content[0].text, output, command);
+}
+
+// ── A phone adb cannot reach runs shell commands through CodeDroid's Shell access ──
+{
+  const ok = (body) => ({ content: [{ type: "text", text: JSON.stringify(body) }] });
+  const refused = (body) => ({ content: [{ type: "text", text: typeof body === "string" ? body : JSON.stringify(body) }], isError: true });
+  /** Phones with [count] paired, whose shell tool answers [answer]; records the requests and holds. */
+  const makePhones = (answer, count = 1) => {
+    const requests = [];
+    const tracked = [];
+    const phones = {
+      select: (selector) => {
+        if (selector === "nope") throw new Error('No paired phone is "nope".');
+        return Array.from({ length: selector ? 1 : count }, () => ({ pairing: { device: { model: "Google Pixel 9" } } }));
+      },
+      request: async (request, schema, options) => {
+        requests.push({ request, options });
+        if (typeof answer === "function") return answer(request);
+        return answer;
+      },
+    };
+    return { phones, requests, tracked, track: (...args) => tracked.push(args) };
+  };
+  const noDevices = makeRunner((file, args) => {
+    if (args[0] === "devices") return { stdout: "List of devices attached\n\n", stderr: "" };
+    throw Object.assign(new Error("Command failed: adb"), { code: 1, stdout: "", stderr: "adb: no devices/emulators found" });
+  });
+  const noAdb = makeRunner(() => {
+    throw Object.assign(new Error("spawn adb ENOENT"), { code: "ENOENT" });
+  });
+  const meta = { "com.codedroid/session": "s1" };
+
+  // Named and not on adb: the phone runs it, under the session's hold.
+  {
+    const { phones, requests, tracked, track } = makePhones(ok({ exit_code: 0, stdout: "a\nb\n", stderr: "" }));
+    const result = await createAdbTool({ run: noDevices, env: {}, phones, track }).handler({ command: "shell ls /sdcard", device: "Pixel 9", timeout_s: 900 }, { meta });
+    assert.equal(result.isError, undefined);
+    assert.equal(result.content[0].text, "a\nb");
+    const { params } = requests[0].request;
+    assert.equal(params.name, "shell");
+    assert.deepEqual(params.arguments, { command: "ls /sdcard", timeout_s: 300, tail: false, binary: false, device: "Pixel 9" }, "capped at the phone's 300 s");
+    assert.deepEqual(params._meta, meta);
+    assert.equal(requests[0].options.timeout, 330_000);
+    assert.deepEqual(tracked[0].slice(0, 3), ["shell", "Pixel 9", meta]);
+  }
+  // Not named: the one paired phone, once adb finds none or is not installed.
+  for (const run of [noDevices, noAdb]) {
+    const { phones, requests } = makePhones(ok({ exit_code: 0, stdout: "line\n", stderr: "" }));
+    const result = await createAdbTool({ run, env: {}, phones }).handler({ command: "logcat -d -s 'My Tag'" });
+    assert.equal(result.content[0].text, "line");
+    assert.deepEqual(requests[0].request.params.arguments, { command: "logcat -d -s 'My Tag'", timeout_s: 60, tail: true, binary: false });
+  }
+  // A serial picked for adb, a command about adb, or no phone paired: adb's answer stands.
+  for (const [env, command, count] of [[{}, "-s X shell ls", 1], [{ CODEDROID_SERIAL: "X" }, "shell ls", 1], [{}, "devices", 1], [{}, "shell ls", 0]]) {
+    const { phones, requests } = makePhones(ok({ exit_code: 0, stdout: "x", stderr: "" }), count);
+    const result = await createAdbTool({ run: noAdb, env, phones }).handler({ command });
+    assert.equal(result.isError, true, command);
+    assert.match(result.content[0].text, /adb was not found/);
+    assert.equal(requests.length, 0, command);
+  }
+  // What only adb can do says so, with how to get there.
+  for (const [command, why] of [["install /tmp/a.apk", /install_apk/], ["forward tcp:1 tcp:2", /'forward' needs the phone on this computer's adb/], ["shell", /interactive 'shell' needs adb/]]) {
+    const { phones, requests } = makePhones(ok({}));
+    const result = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command, device: "Pixel 9" });
+    assert.equal(result.isError, true, command);
+    assert.match(result.content[0].text, /not on this computer's adb[^]*USB debugging/);
+    assert.match(result.content[0].text, why);
+    assert.equal(requests.length, 0, command);
+  }
+  // Refusals: setting up either fixes it; anything else is about the command; an older app says so.
+  {
+    const setup = { success: false, error: "needs_setup", message: "Shell access is off on this device.", hint: "Ask the user to turn on Shell access." };
+    const { phones } = makePhones(refused(setup));
+    const { content: [{ text }], isError } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
+    assert.equal(isError, true);
+    assert.match(text, /not on this computer's adb[^]*USB debugging[^]*Shell access could not run it: Shell access is off[^]*turn on Shell access/);
+  }
+  {
+    const { phones } = makePhones(refused({ success: false, error: "refused", message: "It would stop CodeDroid.", hint: "Ask the user." }));
+    const { content: [{ text }] } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell am force-stop com.codedroid.agent", device: "Pixel 9" });
+    assert.doesNotMatch(text, /USB debugging/);
+    assert.match(text, /It would stop CodeDroid\.\nAsk the user\./);
+  }
+  {
+    const { phones } = makePhones(refused({ success: false, error: "bad_args", message: "No tool named shell", hint: "Call one from tools/list." }));
+    const { content: [{ text }] } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
+    assert.match(text, /too old to run shell commands without adb/);
+  }
+  {
+    const { phones } = makePhones(() => {
+      throw new Error("2 phones are paired; say which with the device argument");
+    }, 2);
+    const { content: [{ text }] } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id" });
+    assert.match(text, /no devices\/emulators found[^]*could not run it on the phone either: 2 phones are paired/);
+  }
+  // Results as adb gives them: exit codes, timeouts, binary, a cut, instrumentation.
+  for (const [body, expected, isError] of [
+    [{ exit_code: 7, stdout: "", stderr: "err\n" }, /^err\nExit code 7\.$/, true],
+    [{ exit_code: null, stdout: "partial", stderr: "", timed_out: true }, /^partial\nIt was stopped after 60s on the phone/, true],
+    [{ exit_code: null, stdout: "", stderr: "", timed_out: true }, /^It was stopped after 60s/, true],
+    [{ exit_code: 0, stdout: "", note: "The output is binary", stderr: "" }, /binary\. Pass save_to/, true],
+    [{ exit_code: 0, stdout: "head", stderr: "", stdout_dropped_bytes: 99 }, /^head\n\(The phone left out 99 bytes/, undefined],
+    [{ exit_code: 0, stdout: "", stderr: "" }, /^\(no output\)$/, undefined],
+  ]) {
+    const { phones } = makePhones(ok(body));
+    const result = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell x", device: "Pixel 9" });
+    assert.equal(result.isError, isError, JSON.stringify(body));
+    assert.match(result.content[0].text, expected);
+  }
+  {
+    const { phones } = makePhones(ok({ exit_code: 0, stdout: "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)\n", stderr: "" }));
+    const result = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell am instrument -w -r com.x.test/androidx.test.runner.AndroidJUnitRunner", device: "Pixel 9" });
+    assert.match(result.content[0].text, /OK \(1 test\)/);
+  }
+  // save_to: the bytes, decoded; never a file from a run that failed or was cut.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adb-phone-"));
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]);
+    const { phones, requests } = makePhones(ok({ exit_code: 0, stdout_base64: png.toString("base64"), stderr: "" }));
+    const result = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "exec-out screencap -p", device: "Pixel 9", save_to: path.join(dir, "s.png") });
+    assert.match(result.content[0].text, /^Saved 7 bytes to /);
+    assert.deepEqual(fs.readFileSync(path.join(dir, "s.png")), png);
+    assert.equal(requests[0].request.params.arguments.binary, true);
+    for (const [name, body, why] of [
+      ["cut.bin", { exit_code: 0, stdout_base64: "AA==", stderr: "", stdout_dropped_bytes: 5 }, /passed 8 MB[^]*nothing was saved/],
+      ["failed.bin", { exit_code: 1, stdout_base64: "AA==", stderr: "no such file" }, /no such file\nExit code 1/],
+    ]) {
+      const { phones: failing } = makePhones(ok(body));
+      const answer = await createAdbTool({ run: noDevices, env: {}, phones: failing }).handler({ command: "exec-out cat x", device: "Pixel 9", save_to: path.join(dir, name) });
+      assert.equal(answer.isError, true, name);
+      assert.match(answer.content[0].text, why);
+      assert.ok(!fs.existsSync(path.join(dir, name)), name);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // The phone's command lines.
+  assert.deepEqual(phoneCommand({ subcommand: "uninstall", rest: ["-k", "com.x"] }), { command: "pm uninstall -k com.x", tail: false });
+  assert.deepEqual(phoneCommand({ subcommand: "shell", rest: ["-t", "logcat -d | tail"] }), { command: "logcat -d | tail", tail: true });
+  assert.equal(phoneCommand({ subcommand: "logcat", rest: ["it's"] }).command, "logcat 'it'\\''s'");
+  assert.equal(phoneCommand({ subcommand: "version", rest: [] }), null);
 }
 
 console.log("adb-tool.test.mjs: ALL PASS");

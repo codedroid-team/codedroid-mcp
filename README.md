@@ -58,7 +58,7 @@ Then sign in with `npx -y @codedroid/mcp login`. Details: [MCP configuration](do
 | --- | --- |
 | **See and act** on the screen: numbered elements, screenshots, taps, typing, swipes, keys, dialogs, notifications | `get_screen`, `take_screenshot`, `tap`, `type_text`, `swipe`, `scroll_until`, `press_key`, `wait_for`, `alert`, `open_app`, `open_url`, `batch`… |
 | **Hand off a goal** to CodeDroid's on-device agent and get the result back | `run_task`, `get_task`, `answer_task` |
-| **Install and debug your build**: APKs, logcat, dumpsys, instrumentation tests | `install_apk`, `adb` |
+| **Install and debug your build**: APKs, logcat, dumpsys, instrumentation tests; shell commands also reach a phone not on adb, through Shell access | `install_apk`, `adb` |
 | **Record once, replay with no model**, in CI too, as a [Maestro](https://docs.maestro.dev) flow | `record_start`, `record_stop`, `run_flow` |
 | **Watch and drive the phone live** in your browser | `screencast` |
 | **Share phones** between agents: list them, hold one for a job | `codedroid_devices`, `claim_device`, `release_device` |

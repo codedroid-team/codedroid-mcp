@@ -553,6 +553,7 @@ export async function startDaemon({
           let server;
           // This session's own state: its screen options, its recording, its batch and flow tools.
           const session = createSessionTools({ phones, cwd: clientCwd(req), flowJobs });
+          const adbTool = enableAdbTool && req.headers[CLIENT_ADB_HEADER] !== "off";
           try {
             // Phones queues each phone's calls itself and proves its links alive.
             server = await buildProxyServer({
@@ -569,12 +570,13 @@ export async function startDaemon({
                 createStatusTool(phones, { update }),
                 heldBy(session, createInstallTool({ phones, cwd: clientCwd(req), jobs: installJobs })),
                 ...session.localTools,
-                ...(enableAdbTool && req.headers[CLIENT_ADB_HEADER] !== "off"
-                  ? [createAdbTool({ cwd: clientCwd(req), phones }), createSetupPhoneTool({ jobs: setupJobs })]
+                ...(adbTool
+                  ? [createAdbTool({ cwd: clientCwd(req), phones, track: session.track }), createSetupPhoneTool({ jobs: setupJobs })]
                   : []),
                 ...(casts ? [createScreencastTool(casts)] : []),
               ],
-              shapeTool: session.shapeTool,
+              // The adb tool runs the phone's shell tool itself when adb cannot reach the phone.
+              shapeTool: (definition) => (adbTool && definition.name === "shell" ? null : session.shapeTool(definition)),
               interceptCall: session.interceptCall,
               connectWaitMs: CONNECT_WAIT_MS,
               listWaitMs: LIST_WAIT_MS,
