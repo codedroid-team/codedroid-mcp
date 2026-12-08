@@ -122,7 +122,7 @@ export function createSessionTools({ phones, cwd = null, flowJobs = new Map() })
 
   /** claim_device on whichever phone says it is available, the next one when another caller takes it first. */
   const claimAny = async (args, forward, meta) => {
-    const statuses = await phones.statuses(meta, { connect: true });
+    const statuses = await phones.statuses(meta);
     // A phone this session already holds first: calling it twice must not tie up a second one.
     const candidates = [...statuses.filter((s) => s.lease?.yours), ...statuses.filter((s) => s.status === "available")];
     for (const { entry } of candidates) {

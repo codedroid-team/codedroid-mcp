@@ -41,6 +41,30 @@ import { VERSION } from "./version.js";
 const ACCOUNT_PHONE_WAIT_MS = 10 * 60_000;
 const ACCOUNT_PHONE_POLL_MS = 5_000;
 
+const PLAY_URL = "https://play.google.com/store/apps/details?id=com.codedroid.agent";
+const ASK_STEP =
+  'Ask your coding agent: "Read the screen on my phone and describe what is open."\n' +
+  'Then give it real work: "Test my app\'s sign-up flow on my phone end to end and fix whatever breaks."';
+const RECONNECT_STEP = "Open CodeDroid on the phone and check it is online, then run: npx -y @codedroid/mcp connect";
+const FIX_PHONE_STEP = "Fix what is said above, then run setup again: npx -y @codedroid/mcp setup";
+
+/** The steps that get a phone onto [account], or onto an account this computer then signs in with. */
+function getAppSteps(account) {
+  if (account) {
+    return [`Install CodeDroid on your phone, sign in as ${account.email ?? "this account"}, turn on Accessibility, and tap Allow when it asks to allow this computer:\n${PLAY_URL}`];
+  }
+  return [
+    `Install CodeDroid on your phone, sign in with your Google account and turn on Accessibility:\n${PLAY_URL}`,
+    "Sign this computer in with the same account: npx -y @codedroid/mcp login",
+  ];
+}
+
+/** How setup and login end: numbered steps, from the coding clients through the phone to the first prompts. */
+function printNextSteps(clientSteps, phoneSteps = []) {
+  const steps = [...(clientSteps ?? []), ...phoneSteps, ASK_STEP];
+  process.stdout.write(`\nNext steps:\n${steps.map((step, i) => `  ${i + 1}. ${step.replaceAll("\n", "\n     ")}`).join("\n")}\n`);
+}
+
 function log(...parts) {
   process.stderr.write(`[codedroid-mcp] ${parts.join(" ")}\n`);
 }
@@ -274,9 +298,16 @@ async function allowPrompt(device) {
   } catch (e) {
     /* codedroid_status says what is wrong with the selector */
   }
-  const models = [...new Set(hosts.map((h) => h.device?.model ?? "your phone"))];
-  const which = models.length === 1 ? models[0] : models.length ? `${models.slice(0, -1).join(", ")} and ${models.at(-1)}` : "your phone";
+  const name = phoneName(hosts.map((h) => h.device ?? {}));
+  const names = hosts.map((h) => name(h.device ?? {}));
+  const which = names.length > 1 ? `${names.length} phones: ${names.join(", ")}` : (names[0] ?? "your phone");
   return `Connecting to ${which}. If CodeDroid on the phone asks whether to allow this computer, tap Allow.`;
+}
+
+/** How the CLI names one of [phones] ({id, model}): its model, with its id when another phone shares it. */
+function phoneName(phones) {
+  const shared = (model) => phones.filter((p) => p.model === model).length > 1;
+  return (p) => (!p.model ? "your phone" : shared(p.model) ? `${p.model} (${p.id})` : p.model);
 }
 
 /**
@@ -286,9 +317,7 @@ async function allowPrompt(device) {
  */
 function printConnection(status, forget) {
   const devices = status.devices ?? [];
-  // A model two phones share names each with its id too.
-  const shared = (model) => devices.filter((d) => d.model === model).length > 1;
-  const name = (d) => (!d.model ? "your phone" : shared(d.model) ? `${d.model} (${d.id})` : d.model);
+  const name = phoneName(devices);
   const connected = devices.filter((d) => d.connected);
   const failed = devices.filter((d) => !d.connected);
   if (!devices.length) {
@@ -296,7 +325,12 @@ function printConnection(status, forget) {
     return false;
   }
   if (connected.length) process.stdout.write(`Connected to ${connected.map(name).join(", ")}.\n`);
-  for (const d of failed) process.stdout.write(`${connected.length ? "Not connected to" : "Not connected:"} ${d.model ?? "your phone"} (${d.id}): ${d.problem}\n`);
+  // Phones that failed alike share one line: seven old pairings are one problem, not seven.
+  const byProblem = new Map();
+  for (const d of failed) byProblem.set(d.problem, [...(byProblem.get(d.problem) ?? []), `${d.model ?? "your phone"} (${d.id})`]);
+  for (const [problem, names] of byProblem) {
+    process.stdout.write(`${connected.length ? "Not connected to" : "Not connected:"} ${names.join(", ")}: ${problem}\n`);
+  }
   if (connected.length && failed.length) process.stdout.write(`${forget}\n`);
   return connected.length > 0;
 }
@@ -311,7 +345,7 @@ async function waitForAccountPhone(say) {
   const { readAccount } = await import("./host.js");
   const account = readAccount();
   say(
-    `No phone is on ${account.email ?? "your account"} yet. On the phone, get CodeDroid from Google Play (https://play.google.com/store/apps/details?id=com.codedroid.agent), ` +
+    `No phone is on ${account.email ?? "your account"} yet. On the phone, get CodeDroid from Google Play (${PLAY_URL}), ` +
       "sign in with that Google account and turn on Accessibility. Waiting for it here (Ctrl-C to stop)...",
   );
   const deadline = Date.now() + ACCOUNT_PHONE_WAIT_MS;
@@ -343,8 +377,8 @@ async function main() {
   let command = args._[0];
   // The phones `setup` just reached over adb, which `pair` then connects as its own.
   let paired = null;
-  // Set when `setup` runs: the clients it changed, to restart once the phone is connected.
-  let setupRestart = command === "setup" ? [] : null;
+  // Set when `setup` runs: what to do in the coding clients (restart them, or add CodeDroid by hand), said at the end.
+  const clientSteps = command === "setup" ? [] : null;
   // "setup" or "login" when the command ends by connecting: say what happened per phone, not the status JSON.
   let guided = command === "setup" ? "setup" : null;
   const port = resolvePort(args);
@@ -561,9 +595,10 @@ async function main() {
       fatal(e.message);
     }
     if (!picked.length) {
-      process.stdout.write(`Found no supported coding client. To add CodeDroid by hand: ${MANUAL_SETUP}\n`);
+      process.stdout.write("Found no supported coding client.\n");
+      clientSteps.push(`Add CodeDroid to your coding client by hand: ${MANUAL_SETUP}`);
     } else if (args.yes || !process.stdin.isTTY || (await confirm(`Add CodeDroid to ${picked.map((c) => c.name).join(", ")}? [Y/n] `))) {
-      const changed = setupRestart;
+      const changed = [];
       for (const client of picked) {
         process.stdout.write(`${client.name}: `);
         let result;
@@ -577,11 +612,11 @@ async function main() {
         if (status === "added" || status === "updated") changed.push(client.name);
         if (status === "failed") process.exitCode = 1;
       }
-      if (changed.length) process.stdout.write(`Restart ${changed.join(", ")} to load CodeDroid.\n`);
+      if (changed.length) clientSteps.push(`Restart ${changed.join(", ")} to load CodeDroid.`);
     }
     command = "pair";
     if (args._.length === 1) {
-      const { describeHost, LOGIN_STEP, USB_STEP, readAccount, readHosts } = await import("./host.js");
+      const { describeHost, readAccount, readHosts } = await import("./host.js");
       const { findPhones, phoneLines, setUpPhones } = await import("./phone-setup.js");
       const say = (line) => process.stdout.write(`${line}\n`);
       // Signing in reaches every phone on the account: first, unless asked not to, or there is
@@ -615,15 +650,9 @@ async function main() {
       const reached = results.filter((r) => r.status === "paired" || r.status === "already-paired");
       const failed = results.filter((r) => r.status === "failed" || r.status === "signed-out" || r.status === "no-phone");
       for (const r of results) say(toSetUp.length > 1 ? `${r.label}: ${r.detail}` : r.detail);
-      if (failed.length) process.exitCode = 1;
-      if (usable.length && !chosen.length) say("Left them as they were.");
-      if (results.some((r) => r.status === "not-installed")) {
-        if (process.stdin.isTTY) say(`Left ${toSetUp.length > 1 ? "those" : "it"} as ${toSetUp.length > 1 ? "they were" : "it was"}.`);
-        else {
-          say("Run this again with --yes to install it.");
-          process.exitCode = 1;
-        }
-      }
+      const notInstalled = results.some((r) => r.status === "not-installed");
+      // Without a terminal, a phone left without CodeDroid is a failure: a script asked for it with no --yes.
+      if (failed.length || (notInstalled && !process.stdin.isTTY)) process.exitCode = 1;
       if (reached.length) {
         paired = reached.map((r) => r.host);
       } else if (!usable.length) {
@@ -637,17 +666,16 @@ async function main() {
           command = "connect";
           args._ = ["connect"];
         } else {
-          say(
-            readAccount()
-              ? "No phone is on the account yet: open CodeDroid on the phone and sign in with the same Google account, or plug it in with USB debugging on and run this again."
-              : `To reach a phone: ${LOGIN_STEP} ${USB_STEP}`,
-          );
+          printNextSteps(clientSteps, devices.length ? [FIX_PHONE_STEP] : getAppSteps(readAccount()));
           return;
         }
       } else {
-        if (results.some((r) => r.status === "failed") && !readHosts().length && !readAccount() && !results.some((r) => r.detail.includes(LOGIN_STEP))) {
-          say(`To reach a phone without adb: ${LOGIN_STEP}`);
-        }
+        const phoneStep = !results.length
+          ? "Run setup again and pick a phone: npx -y @codedroid/mcp setup"
+          : notInstalled
+            ? `Run setup again and let it install CodeDroid: npx -y @codedroid/mcp setup${process.stdin.isTTY ? "" : " --yes"}`
+            : FIX_PHONE_STEP;
+        printNextSteps(clientSteps, [phoneStep]);
         return;
       }
     }
@@ -759,10 +787,10 @@ async function main() {
     const status = JSON.parse(result.content?.[0]?.text ?? "{}");
     if (guided) {
       // The end of setup or login: what to do next, not the status a script reads.
-      const restart = setupRestart?.length ? `Restart ${setupRestart.join(", ")}, then ask` : "Ask your coding agent";
       const { FORGET } = await import("./status-tool.js");
+      const { readAccount } = await import("./host.js");
       const connected = printConnection(status, FORGET);
-      if (connected) process.stdout.write(`${restart}: "Read the screen on my phone and describe what is open."\n`);
+      printNextSteps(clientSteps, connected ? [] : status.devices?.length ? [RECONNECT_STEP] : getAppSteps(readAccount()));
       // A login that signed in succeeded, whether or not a phone is online now.
       process.exit(connected || guided === "login" ? (process.exitCode ?? 0) : 1);
     }
