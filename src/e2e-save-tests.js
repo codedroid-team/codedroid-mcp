@@ -7,8 +7,9 @@ import { textOf } from "./flow.js";
 import { DEVICE_SCHEMA } from "./phones.js";
 
 const PER_CALL = 20;
-const FIELD = /^(Start|Steps|Expected|Cleanup):\s*(.*)$/;
-const OTHER_FIELD = /^(Feature|Covers|Tier|Depth|Needs|Run mode|Why manual|Retired):/;
+// The fields a skill is built from (Preconditions: is Start:'s current name), and every other field the e2e model reads, which ends one.
+const FIELD = /^(Preconditions|Start|Steps|Expected|Cleanup):\s*(.*)$/;
+const OTHER_FIELD = /^(Feature|Covers|Tier|Depth|Needs|Run mode|Why manual|Retired|Changes|Baseline|Fail if|Inconclusive if|Cleanup check):/;
 const MAX = { prompt: 10_000, expected: 2_000, expectedLines: 20 };
 const CALL_TIMEOUT_MS = 120_000;
 const OLD_APP = /No tool named save_tests/;
@@ -25,7 +26,7 @@ function sections(model, tc) {
   let key = null;
   for (const line of model.files["TESTCASES.md"].text.split(/\r?\n/).slice(tc.lines[0], tc.lines[1])) {
     const f = line.match(FIELD);
-    if (f) { key = f[1]; out[key] = [f[2]]; } else if (OTHER_FIELD.test(line)) key = null; else if (key) out[key].push(line);
+    if (f) { key = f[1] === "Preconditions" ? "Start" : f[1]; out[key] = [f[2]]; } else if (OTHER_FIELD.test(line)) key = null; else if (key) out[key].push(line);
   }
   return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.join("\n")]));
 }
@@ -76,7 +77,7 @@ async function appName(call, pkg) {
 async function send(call, args) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await call("save_tests", args);
+      return { result: await call("save_tests", args), retried: attempt > 0 };
     } catch (e) {
       if (attempt) throw e;
     }
@@ -103,6 +104,7 @@ export async function saveE2eTests({ dir, package: pkg, app_name, device } = {},
   const date = now.toISOString().slice(0, 10);
   let app = null;
   let stop = null;
+  const maybeSaved = [];
   if (eligible.length) {
     try {
       await (async () => {
@@ -114,7 +116,7 @@ export async function saveE2eTests({ dir, package: pkg, app_name, device } = {},
           if (t) tests.push(t); else skipped.push({ key: tc.id, reason: "over_limit" });
         }
         for (let i = 0; i < tests.length && !stop; i += PER_CALL) {
-          const result = await send(call, { app, source: `e2e suite from ${computer} on ${date}`, tests: tests.slice(i, i + PER_CALL) });
+          const { result, retried } = await send(call, { app, source: `e2e suite from ${computer} on ${date}`, tests: tests.slice(i, i + PER_CALL) });
           const body = textOf(result);
           if (result.isError) {
             let refusal = {};
@@ -125,6 +127,8 @@ export async function saveE2eTests({ dir, package: pkg, app_name, device } = {},
           const r = JSON.parse(body);
           total.created += r.created.length;
           total.skipped_existing.push(...r.skipped_existing);
+          // The phone may have saved the batch before its reply was lost: the retry then finds those keys.
+          if (retried) maybeSaved.push(...r.skipped_existing);
           total.failed.push(...r.failed);
         }
       })();
@@ -132,8 +136,9 @@ export async function saveE2eTests({ dir, package: pkg, app_name, device } = {},
       stop = `save_e2e_tests: ${e.message}`;
     }
   }
-  const where = app && total.created ? `\n\nFind them in My skills > "${app.name} testing". Run one with Use Skill, then send.` : "";
-  const body = `${JSON.stringify(total, null, 2)}${stop ? `\n\nStopped: ${stop}` : ""}${where}`;
+  const lost = maybeSaved.length ? `\n\nThe first try's reply was lost: ${maybeSaved.join(", ")} may have been saved by it, not before.` : "";
+  const where = app && (total.created || maybeSaved.length) ? `\n\nFind them in My skills > "${app.name} testing". Run one with Use Skill, then send.` : "";
+  const body = `${JSON.stringify(total, null, 2)}${stop ? `\n\nStopped: ${stop}` : ""}${lost}${where}`;
   return stop ? failure(body) : text(body);
 }
 
