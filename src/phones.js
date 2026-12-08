@@ -26,8 +26,16 @@ const MULTI_PHONE_INSTRUCTIONS =
   "Each phone has its own screen, tasks and task ids. Phones may be shared with other agents and computers: " +
   "codedroid_devices says which are available, and claim_device with device \"any\" takes one that is.";
 
-/** How long codedroid_devices waits on one phone's answer about whether it is free. */
+/** How long codedroid_devices waits on one phone, to connect and to say whether it is free. */
 const STATUS_WAIT_MS = 5_000;
+/** A phone the server, asked just now, says holds no link to it. */
+const NOT_LINKED =
+  "CodeDroid on it is not connected to the server: open CodeDroid on the phone and check it is online, signed in, " +
+  "and allows computers (Settings > Computers).";
+/** A phone that did not answer in time: the relay waits a while for a phone to come online before it says. */
+const NO_ANSWER_YET =
+  "No answer within a few seconds: the phone is offline, or asking whether to allow this computer (tap Allow). " +
+  "codedroid_status waits longer and says which.";
 
 /** List methods, and the field of their result that holds the items. */
 const MERGED_LISTS = {
@@ -70,11 +78,13 @@ export class Phones {
    * @param {() => object[]} options.pairings this computer's pairings (host.js readHosts)
    * @param {(pairing: object) => import("./daemon.js").PhoneManager} options.createManager
    * @param {number} [options.listWaitMs] how long a list waits on a phone that is not connected
+   * @param {number} [options.statusWaitMs] how long statuses waits on each phone, to connect and to answer
    */
-  constructor({ pairings, createManager, listWaitMs = 2_000 }) {
+  constructor({ pairings, createManager, listWaitMs = 2_000, statusWaitMs = STATUS_WAIT_MS }) {
     this._pairings = pairings;
     this._createManager = createManager;
     this._listWaitMs = listWaitMs;
+    this._statusWaitMs = statusWaitMs;
     /** deviceKey → {pairing, manager}, in pairing order. */
     this._entries = new Map();
     this._closed = false;
@@ -207,23 +217,35 @@ export class Phones {
   }
 
   /**
-   * Whether each phone is free, as it says itself (device_info): {entry, status, lease?, problem?} in
-   * pairing order. status is available or in_use, offline when it is not connected, or online from a
-   * CodeDroid too old to say. [meta] is the asking session's, so `lease.yours` is its own. Only
-   * [connect] tries a phone that is not connected, for up to listWaitMs.
+   * Whether each phone is free, as it says itself now (device_info): {entry, status, lease?, problem?}
+   * in pairing order. status is available or in_use, offline when it cannot be reached, or online
+   * from a CodeDroid too old to say or too busy to say in time. [meta] is the asking session's, so
+   * `lease.yours` is its own. A phone with no link is connected, for up to statusWaitMs, unless it is
+   * in [unlinked]: ids the server just said hold no link to it, so connecting through it would fail.
    */
-  async statuses(meta, { connect = false } = {}) {
+  async statuses(meta, { unlinked = new Set() } = {}) {
     return Promise.all(
       this.sync().map(async (entry) => {
+        const { manager, pairing } = entry;
+        if (!manager.current && !pairing.serial && unlinked.has(String(deviceKey(pairing)))) {
+          return { entry, status: "offline", problem: NOT_LINKED };
+        }
         try {
-          const client = connect ? await within(entry.manager.getClient(), this._listWaitMs) : entry.manager.current;
-          if (!client) return { entry, status: "offline", ...(entry.manager.lastError ? { problem: entry.manager.lastError } : {}) };
-          const result = await client.request(
-            { method: "tools/call", params: { name: "device_info", arguments: {}, ...(meta ? { _meta: meta } : {}) } },
-            CallToolResultSchema,
-            { timeout: STATUS_WAIT_MS },
-          );
-          entry.manager.markAlive();
+          const client = await within(manager.getClient(), this._statusWaitMs);
+          if (!client) return { entry, status: "offline", problem: NO_ANSWER_YET };
+          let result;
+          try {
+            result = await client.request(
+              { method: "tools/call", params: { name: "device_info", arguments: {}, ...(meta ? { _meta: meta } : {}) } },
+              CallToolResultSchema,
+              { timeout: this._statusWaitMs },
+            );
+          } catch (e) {
+            // No answer: a dead link, or a phone too busy to answer in time. A ping tells which.
+            if (await manager.check()) return { entry, status: "online", problem: `It did not say whether it is free: ${e.message}` };
+            throw e;
+          }
+          manager.markAlive();
           let info = {};
           try {
             info = JSON.parse(result.content?.[0]?.text ?? "{}") ?? {};

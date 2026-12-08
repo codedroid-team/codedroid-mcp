@@ -298,9 +298,16 @@ async function allowPrompt(device) {
   } catch (e) {
     /* codedroid_status says what is wrong with the selector */
   }
-  const models = [...new Set(hosts.map((h) => h.device?.model ?? "your phone"))];
-  const which = models.length === 1 ? models[0] : models.length ? `${models.slice(0, -1).join(", ")} and ${models.at(-1)}` : "your phone";
+  const name = phoneName(hosts.map((h) => h.device ?? {}));
+  const names = hosts.map((h) => name(h.device ?? {}));
+  const which = names.length > 1 ? `${names.length} phones: ${names.join(", ")}` : (names[0] ?? "your phone");
   return `Connecting to ${which}. If CodeDroid on the phone asks whether to allow this computer, tap Allow.`;
+}
+
+/** How the CLI names one of [phones] ({id, model}): its model, with its id when another phone shares it. */
+function phoneName(phones) {
+  const shared = (model) => phones.filter((p) => p.model === model).length > 1;
+  return (p) => (!p.model ? "your phone" : shared(p.model) ? `${p.model} (${p.id})` : p.model);
 }
 
 /**
@@ -310,9 +317,7 @@ async function allowPrompt(device) {
  */
 function printConnection(status, forget) {
   const devices = status.devices ?? [];
-  // A model two phones share names each with its id too.
-  const shared = (model) => devices.filter((d) => d.model === model).length > 1;
-  const name = (d) => (!d.model ? "your phone" : shared(d.model) ? `${d.model} (${d.id})` : d.model);
+  const name = phoneName(devices);
   const connected = devices.filter((d) => d.connected);
   const failed = devices.filter((d) => !d.connected);
   if (!devices.length) {
@@ -320,7 +325,12 @@ function printConnection(status, forget) {
     return false;
   }
   if (connected.length) process.stdout.write(`Connected to ${connected.map(name).join(", ")}.\n`);
-  for (const d of failed) process.stdout.write(`${connected.length ? "Not connected to" : "Not connected:"} ${d.model ?? "your phone"} (${d.id}): ${d.problem}\n`);
+  // Phones that failed alike share one line: seven old pairings are one problem, not seven.
+  const byProblem = new Map();
+  for (const d of failed) byProblem.set(d.problem, [...(byProblem.get(d.problem) ?? []), `${d.model ?? "your phone"} (${d.id})`]);
+  for (const [problem, names] of byProblem) {
+    process.stdout.write(`${connected.length ? "Not connected to" : "Not connected:"} ${names.join(", ")}: ${problem}\n`);
+  }
   if (connected.length && failed.length) process.stdout.write(`${forget}\n`);
   return connected.length > 0;
 }

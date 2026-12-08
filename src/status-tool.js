@@ -1,7 +1,8 @@
 /**
  * The daemon's own tools about the phones, served when no phone can answer:
  *
- *   codedroid_devices — the paired phones and how each link stands now; instant, never connects.
+ *   codedroid_devices — the paired phones and whether each is free, asked of each phone now: a few
+ *                       seconds at most, connecting to one with no link.
  *   codedroid_status  — connects to each paired phone, then says which are connected and, if not,
  *                       what to do about it (not paired, offline, waiting on Allow).
  */
@@ -18,10 +19,13 @@ function accountSummary() {
   return account ? { email: account.email ?? null, server: account.server } : null;
 }
 
-/** Reads the account's phones and adb's again, within a bound, so a phone signed in or plugged in since shows up. */
+/**
+ * Reads the account's phones and adb's again, within a bound, so a phone signed in or plugged in
+ * since shows up. The account's phones as the server listed them just now; undefined when it did not.
+ */
 async function refreshAccount(phones) {
-  if (!phones.refreshAccount) return;
-  await Promise.race([phones.refreshAccount(), new Promise((resolve) => setTimeout(resolve, ACCOUNT_REFRESH_WAIT_MS).unref?.())]);
+  if (!phones.refreshAccount) return undefined;
+  return Promise.race([phones.refreshAccount(), new Promise((resolve) => setTimeout(resolve, ACCOUNT_REFRESH_WAIT_MS).unref?.())]);
 }
 
 /** Why there is no phone: not signed in and not paired, or signed in with no phone on the account. */
@@ -42,8 +46,8 @@ const DEVICES_DESCRIPTION =
   "List the Android phones this computer reaches: each one's id and model (what phone tools take as device), " +
   "its CodeDroid server, its link (connected, connecting or disconnected, with the last problem), and status: " +
   "available, in_use (lease says who holds it, what for, and frees_in_s) or offline. Phones can be shared " +
-  "with other agents and computers: pick an available one, or claim_device with device \"any\". Quick: it " +
-  "asks only the phones already connected. codedroid_status connects and says how to fix a problem.";
+  "with other agents and computers: pick an available one, or claim_device with device \"any\". Asks each " +
+  "phone now, waiting a few seconds at most; codedroid_status waits longer (for Allow) and says how to fix a problem.";
 
 /** @param {import("./phones.js").Phones} phones */
 export function createDevicesTool(phones) {
@@ -57,9 +61,10 @@ export function createDevicesTool(phones) {
       _meta: { "anthropic/alwaysLoad": true },
     },
     async handler(_args, { meta } = {}) {
-      await refreshAccount(phones);
+      const listed = await refreshAccount(phones);
       const account = accountSummary();
-      const devices = (await phones.statuses(meta)).map(({ entry: { pairing, manager }, status, lease, problem }) => ({
+      const unlinked = new Set((listed ?? []).filter((d) => !d.linked).map((d) => d.id));
+      const devices = (await phones.statuses(meta, { unlinked })).map(({ entry: { pairing, manager }, status, lease, problem }) => ({
         ...pairedDevice(pairing),
         state: manager.state,
         status,

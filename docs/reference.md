@@ -29,7 +29,7 @@ read progress, or `cancel_task` to stop the task.
 | `run_task`, `get_task`, `cancel_task` | Start, monitor, or cancel a task run by CodeDroid's agent. |
 | `install_apk` | Install an APK from this computer through CodeDroid's connection, with no cable or shared network. |
 | `adb` | Run local adb commands against the phone attached to this computer. Turn off with `--no-adb` or `CODEDROID_MCP_ADB=0`. |
-| `codedroid_devices` | List the phones (id, model, server), whether each is connected, and its status: `available`, `in_use` (who holds it) or `offline`. Never connects. |
+| `codedroid_devices` | List the phones (id, model, server), whether each is connected, and its status: `available`, `in_use` (who holds it) or `offline`, asked of each phone now (connecting to one with no link, for a few seconds at most). |
 | `codedroid_status` | Connect to the paired phones, report each connection, and get instructions for resolving problems. |
 | `batch` | Run up to 20 screen tool calls in one round trip with the phone held; stops at the first failure. |
 | `record_start`, `record_stop` | Record the session's phone actions as a Maestro flow and write the YAML. See [Flows](#flows-record-and-replay). |
