@@ -56,7 +56,7 @@ assert.deepEqual([...shipped].sort(), [...DIRECTORY_SKILLS].sort(), "claude-plug
 // CodeDroid task or a package to download.
 const phoneTools = JSON.parse(read(new URL("test/fixtures/phone-tools.json", root))).tools.map((t) => t.name);
 // `adb` is the SDK's command too, which the skills run with Claude's shell.
-const bridgeOnly = ["install_apk", "codedroid_status", "codedroid_setup_phone", "batch", "record_start", "record_stop", "run_flow", "screencast"];
+const bridgeOnly = ["install_apk", "codedroid_status", "codedroid_setup_phone", "batch", "record_start", "record_stop", "run_flow", "save_e2e_tests", "screencast"];
 const outOfScope = [...phoneTools, ...bridgeOnly].filter((t) => !DIRECTORY_TOOLS.has(t));
 assert.ok(outOfScope.includes("run_task") && outOfScope.includes("clipboard"));
 const forbidden = [/local bridge/i, /`device` "any"/, /@codedroid\/mcp/, /\bnpx\b/, /nothing (is installed or )?runs? on your computer/i, /claude mcp add/];

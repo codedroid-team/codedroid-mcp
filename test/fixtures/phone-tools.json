@@ -513,5 +513,44 @@
       "readOnlyHint": false
     },
     "title": "Answer a task"
+  },
+  {
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "object",
+          "properties": {"package": {"type": "string"}, "name": {"type": "string"}},
+          "required": ["package", "name"]
+        },
+        "tests": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "expected": {"description": "One outcome per line", "type": "string"},
+              "name": {"description": "Starts with key and ' \u00b7 '", "type": "string"},
+              "description": {"type": "string"},
+              "prompt": {"type": "string"},
+              "key": {"description": "TC-48", "type": "string"}
+            },
+            "required": ["key", "name", "prompt"]
+          }
+        },
+        "source": {"type": "string"}
+      },
+      "required": ["app", "tests"]
+    },
+    "name": "save_tests",
+    "description": "Save UI test cases as the signed-in user's private test skills for app, one per test, to run later from the device. Create-only: a key the user already has a test for, for this app, is skipped. At most 20 tests a call.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "title": "Save tests to the device",
+      "destructiveHint": false,
+      "readOnlyHint": false
+    },
+    "title": "Save tests to the device"
   }
 ]}

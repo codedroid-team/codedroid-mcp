@@ -104,7 +104,7 @@ try {
   // the screencast, which then goes through CodeDroid alone.
   assert.deepEqual(
     toolsA.tools.map((t) => t.name).sort(),
-    ["batch", "codedroid_devices", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "screencast"],
+    ["batch", "codedroid_devices", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "save_e2e_tests", "screencast"],
     "adb must not appear in tools/list when turned off",
   );
 
@@ -287,7 +287,7 @@ try {
   const tools = await c.client.listTools();
   assert.deepEqual(
     tools.tools.map((t) => t.name).sort(),
-    ["adb", "batch", "codedroid_devices", "codedroid_setup_phone", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "screencast"],
+    ["adb", "batch", "codedroid_devices", "codedroid_setup_phone", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "save_e2e_tests", "screencast"],
     "the daemon merges the host-side adb tool into tools/list",
   );
 

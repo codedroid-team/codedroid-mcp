@@ -56,6 +56,7 @@ export const UNQUEUED_TOOLS = new Set([
   "install_status",
   "claim_device",
   "release_device",
+  "save_tests",
 ]);
 
 /**
