@@ -111,21 +111,8 @@ export class PhoneManager {
       // forwarded request hangs. Verify liveness with a cheap MCP ping
       // when the link hasn't been proven alive recently.
       if (Date.now() - this._lastAliveAt <= this._livenessMaxAgeMs) return this._client;
-      try {
-        await this._client.ping({ timeout: this._pingTimeoutMs });
-        this._lastAliveAt = Date.now();
-        return this._client;
-      } catch (e) {
-        this._log("Cached phone connection is dead (ping failed) — reconnecting");
-        const dead = this._client;
-        this._client = null;
-        this.state = "disconnected";
-        try {
-          await dead.close();
-        } catch (closeErr) {
-          /* it's already gone */
-        }
-      }
+      const alive = await this.check();
+      if (alive) return alive;
     }
     if (!this._connectPromise) {
       this._connectPromise = this._connect().finally(() => {
@@ -138,6 +125,25 @@ export class PhoneManager {
   /** The connected client, or null; unlike getClient, never connects or pings. */
   get current() {
     return this._client;
+  }
+
+  /** Pings the link now, whatever its age: the client when the phone answers, else null with the link dropped. */
+  async check() {
+    const client = this._client;
+    if (!client) return null;
+    try {
+      await client.ping({ timeout: this._pingTimeoutMs });
+      this._lastAliveAt = Date.now();
+      return client;
+    } catch (e) {
+      if (this._client !== client) return null;
+      this._log("Cached phone connection is dead (ping failed) — reconnecting");
+      this._client = null;
+      this.state = "disconnected";
+      this.lastError = `The phone stopped answering (${e.message}). Check that CodeDroid is open on it and online.`;
+      await client.close().catch(() => {});
+      return null;
+    }
   }
 
   /** Every successful round-trip proves the link — cheaper than extra pings. */

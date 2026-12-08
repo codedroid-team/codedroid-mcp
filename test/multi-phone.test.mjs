@@ -147,7 +147,7 @@ try {
   assert.equal(read.contents[0].text, "Pixel 9 at codedroid://device", "the phone reads its own URI");
   await assert.rejects(client.readResource({ uri: "codedroid://device" }), /2 phones are paired/);
 
-  // ── codedroid_devices: every paired phone, its link and whether it is free, without connecting ──
+  // ── codedroid_devices: every paired phone, its link and whether it is free, asked now ──
   // These fake phones answer device_info with no status, as a CodeDroid from before leases does.
   const listed = JSON.parse(text(await client.callTool({ name: "codedroid_devices", arguments: {} })));
   assert.deepEqual(listed.devices, [
@@ -187,7 +187,7 @@ try {
   assert.deepEqual(devices.map((d) => d.state), ["connected", "disconnected", "connected"]);
   assert.deepEqual(devices.map((d) => d.status), ["online", "offline", "online"]);
   assert.equal(devices[1].problem, "Pixel 9 is not online.", "a phone that failed says why");
-  assert.equal(connects.get(TABLET.device.id), connectsBefore, "listing devices connects nothing");
+  assert.equal(connects.get(TABLET.device.id), connectsBefore, "a phone with a live link is asked, not reconnected");
   const partial = await status(client);
   assert.equal(partial.connected, false);
   assert.deepEqual(partial.devices.map((d) => d.connected), [true, false, true]);
@@ -195,6 +195,12 @@ try {
   const offlineOne = await status(client, { device: "Pixel 9" });
   assert.equal(offlineOne.problem, "Pixel 9 is not online.", "asked about one phone: nothing about the others");
   assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ["tap", "get_task", "codedroid_devices", "codedroid_status", "install_apk", "batch", "record_start", "record_stop", "run_flow", "adb", "codedroid_setup_phone", "screencast"], "a phone down hides no tools");
+
+  // ── Back online: codedroid_devices connects it itself, no codedroid_status first ──
+  offline.delete(PIXEL.device.id);
+  const back = JSON.parse(text(await client.callTool({ name: "codedroid_devices", arguments: {} }))).devices;
+  assert.deepEqual(back.map((d) => [d.state, d.status]), [["connected", "online"], ["connected", "online"], ["connected", "online"]]);
+  assert.equal(back[1].problem, undefined, "an old problem is not repeated once the phone answers");
 
   // ── Unpaired while the daemon runs: that phone is gone, the rest stay ──
   paired = [XPS];
