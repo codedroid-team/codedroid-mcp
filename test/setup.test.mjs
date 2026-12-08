@@ -283,10 +283,10 @@ try {
     fs.writeFileSync(file, JSON.stringify({ codedroid: { source: {} } }));
     const listing = (version) => ({ "claude plugin list --json": { ok: true, stdout: JSON.stringify([{ id: "codedroid@codedroid", version }]) } });
     const claude = (answers) => clients({ home, env: {}, run: fakeRun(answers).run }).find((c) => c.id === "claude-code");
-    assert.deepEqual(claude(listing("0.1.3")).setup(), { status: "updated", detail: `has the CodeDroid plugin 0.1.3, ${VERSION} arrives with the next Claude Code start, auto-update on` });
+    assert.deepEqual(claude(listing("0.1.3")).setup(), { status: "updated", detail: `has the CodeDroid plugin 0.1.3, updates to ${VERSION} when Claude Code next starts` });
     assert.equal(claude(listing("0.1.3")).setup().status, "present", "and then nothing to do");
     fs.writeFileSync(file, JSON.stringify({ codedroid: { autoUpdate: false } }));
-    assert.equal(claude(listing("0.1.3")).check().detail, `has the CodeDroid plugin 0.1.3, this is ${VERSION}: run claude plugin update codedroid@codedroid, auto-update off`);
+    assert.equal(claude(listing("0.1.3")).check().detail, `has the CodeDroid plugin 0.1.3, to update to ${VERSION}: claude plugin update codedroid@codedroid`);
     assert.equal(claude(listing(VERSION)).setup().detail, `has the CodeDroid plugin ${VERSION}, auto-update off`);
     // A fresh install turns it on too, once claude has recorded the marketplace.
     fs.writeFileSync(file, JSON.stringify({ codedroid: { source: {} } }));
@@ -374,15 +374,15 @@ try {
 
     let result = await cli(["setup", "--client=cursor", "--yes"]);
     assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stdout, /^Cursor: added the server to .*mcp\.json$/m);
+    assert.match(result.stdout, /^│ {2}✔ Cursor {2}added the server to .*mcp\.json$/m);
     assert.match(
       result.stdout,
-      /adb is not installed, so the phone can't be set up over USB\. Get it: https:\/\/developer\.android\.com\S+\n\nNext steps:\n {2}1\. Restart Cursor to load CodeDroid\.\n {2}2\. Install CodeDroid on your phone[^\n]*\n {5}https:\S+\n {2}3\. Sign this computer in with the same account: npx -y @codedroid\/mcp login\n/,
+      /adb is not installed, so the phone can't be set up over USB\. Get it: https:\/\/developer\.android\.com\S+\n│ {2}No phone to reach yet[^\n]*\n└ {2}✔ Setup complete\n\n {3}Next steps\n {3}1\. Restart Cursor so it loads CodeDroid\.\n {3}2\. Install CodeDroid on your phone[^\n]*\n {6}https:\S+\n {3}3\. Sign this computer in with the same account: npx -y @codedroid\/mcp login\n/,
     );
     assert.deepEqual(readJson(path.join(home, ".cursor", "mcp.json")), { mcpServers: { codedroid: SERVER } });
 
     result = await cli(["setup", "--client=cursor", "--yes"]);
-    assert.match(result.stdout, /^Cursor: set up in /m);
+    assert.match(result.stdout, /^│ {2}● Cursor {2}set up in /m);
     assert.doesNotMatch(result.stdout, /Restart/);
 
     result = await cli(["setup", "--client=emacs"]);
@@ -399,9 +399,9 @@ try {
     fs.mkdirSync(path.join(home, ".cursor", "mcp.json"));
     result = await cli(["setup", "--client=cursor,windsurf", "--yes"]);
     assert.equal(result.code, 1, "a client it could not set up fails the run");
-    assert.match(result.stdout, /^Cursor: failed: .*EISDIR/m);
-    assert.match(result.stdout, /^Windsurf: added the server to /m);
-    assert.match(result.stdout, /\nNext steps:\n {2}1\. Restart Windsurf to load CodeDroid\.\n {2}2\. Install CodeDroid on your phone[^\n]*\n {5}https:\S+\n {2}3\. Sign this computer in with the same account: npx -y @codedroid\/mcp login\n/);
+    assert.match(result.stdout, /^│ {2}✖ Cursor {4}failed: .*EISDIR/m);
+    assert.match(result.stdout, /^│ {2}✔ Windsurf {2}added the server to /m);
+    assert.match(result.stdout, /\n {3}Next steps\n {3}1\. Restart Windsurf so it loads CodeDroid\.\n {3}2\. Install CodeDroid on your phone[^\n]*\n {6}https:\S+\n {3}3\. Sign this computer in with the same account: npx -y @codedroid\/mcp login\n/);
   }
 
   console.log("setup.test.mjs: ALL PASS");
