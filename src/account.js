@@ -79,6 +79,7 @@ export function openBrowser(url, { platform = process.platform, spawner = spawn 
  * @param {string} [options.hostname]  how the phone names this computer
  * @param {number} [options.timeoutMs]  how long to wait for the sign-in
  * @param {(code: string) => string} [options.highlight]  how the code to check is shown (bold on a terminal)
+ * @param {<T>(work: () => Promise<T>) => Promise<T>} [options.waiting]  runs the wait for the sign-in (a spinner on a terminal)
  */
 export async function login({
   server = DEFAULT_SERVER,
@@ -93,6 +94,7 @@ export async function login({
   now = Date.now,
   openUrl = openBrowser,
   highlight = (code) => code,
+  waiting = (work) => work(),
 } = {}) {
   const base = normalizeServer(server);
   const started = await post(fetch, `${base}/oauth/device_authorization`, {
@@ -110,42 +112,40 @@ export async function login({
   }
   const { device_code, user_code, verification_uri, verification_uri_complete, interval = 5, expires_in = 600 } = started.body;
   const link = verification_uri_complete ?? verification_uri;
-  // The code stands on its own line, to check at a glance against the page: a link someone else
-  // started would show another code.
-  log("Sign in with the Google account you use in CodeDroid:");
+  // The code is shown to check against the page: a link someone else started would show another.
+  log(open && openUrl(link) ? "Opened your browser. Sign in with the Google account you use in CodeDroid:" : "Open this link and sign in with the Google account you use in CodeDroid:");
   log(`  ${link}`);
-  log(open && openUrl(link) ? "Opened it in your browser. Check that the page shows this code:" : "Open it in a browser and check that the page shows this code:");
-  log("");
-  log(`    ${highlight(user_code)}`);
-  log("");
+  log(`Check that the page shows the code ${highlight(user_code)}`);
 
-  const deadline = now() + (timeoutMs ?? expires_in * 1000);
-  let wait = Math.max(1, interval) * 1000;
-  for (;;) {
-    if (now() >= deadline) throw new Error("The sign-in was not completed in time. Run login again for a new code.");
-    await sleep(wait);
-    const polled = await post(fetch, `${base}/oauth/token`, { grant_type: DEVICE_CODE_GRANT, device_code, client_id: CLIENT_ID });
-    if (polled.status === 200 && polled.body?.access_token && polled.body.refresh_token) {
-      const account = accountFromTokens(base, polled.body, now());
-      if (save) saveAccount(account, { home });
-      try {
-        account.devices = await fetchDevices(account, { fetch, home, save, now });
-      } catch (e) {
-        log(`Signed in, but the phones could not be listed yet: ${e.message}`);
+  return waiting(async () => {
+    const deadline = now() + (timeoutMs ?? expires_in * 1000);
+    let wait = Math.max(1, interval) * 1000;
+    for (;;) {
+      if (now() >= deadline) throw new Error("The sign-in was not completed in time. Run login again for a new code.");
+      await sleep(wait);
+      const polled = await post(fetch, `${base}/oauth/token`, { grant_type: DEVICE_CODE_GRANT, device_code, client_id: CLIENT_ID });
+      if (polled.status === 200 && polled.body?.access_token && polled.body.refresh_token) {
+        const account = accountFromTokens(base, polled.body, now());
+        if (save) saveAccount(account, { home });
+        try {
+          account.devices = await fetchDevices(account, { fetch, home, save, now });
+        } catch (e) {
+          log(`Signed in, but the phones could not be listed yet: ${e.message}`);
+        }
+        return account;
       }
-      return account;
+      const error = polled.body?.error;
+      if (error === "authorization_pending") continue;
+      if (error === "slow_down") {
+        wait += 5_000;
+        continue;
+      }
+      if (error === "expired_token") throw new Error("The sign-in code expired. Run login again for a new one.");
+      if (error === "access_denied") throw new Error("The sign-in was refused.");
+      const detail = polled.body?.error_description ? `: ${polled.body.error_description}` : "";
+      throw new Error(`The CodeDroid server at ${base} refused the sign-in (HTTP ${polled.status}${detail}).`);
     }
-    const error = polled.body?.error;
-    if (error === "authorization_pending") continue;
-    if (error === "slow_down") {
-      wait += 5_000;
-      continue;
-    }
-    if (error === "expired_token") throw new Error("The sign-in code expired. Run login again for a new one.");
-    if (error === "access_denied") throw new Error("The sign-in was refused.");
-    const detail = polled.body?.error_description ? `: ${polled.body.error_description}` : "";
-    throw new Error(`The CodeDroid server at ${base} refused the sign-in (HTTP ${polled.status}${detail}).`);
-  }
+  });
 }
 
 function accountFromTokens(server, tokens, nowMs) {
@@ -241,7 +241,7 @@ async function get(account, path, { fetch, home, now, save, timeout = 15_000 }) 
 }
 
 /**
- * The account's phones from the server, [{id, model, linked}], kept in host.json as the account's
+ * The account's phones from the server, [{id, model, linked, last_seen?}], kept in host.json as the account's
  * (unless [save] is false or the account came from the environment).
  */
 export async function fetchDevices(account, { fetch = globalThis.fetch, home = os.homedir(), now = Date.now, save = true } = {}) {
@@ -252,7 +252,10 @@ export async function fetchDevices(account, { fetch = globalThis.fetch, home = o
   if (status !== 200 || !Array.isArray(body?.devices)) {
     throw new Error(`The CodeDroid server at ${account.server} could not list the account's phones (HTTP ${status}).`);
   }
-  const devices = body.devices.filter((d) => d?.id).map((d) => ({ id: String(d.id), model: d.model ?? null, linked: !!d.linked }));
+  // last_seen: when the server last heard from the phone, once it says (setup lists phones by it).
+  const devices = body.devices
+    .filter((d) => d?.id)
+    .map((d) => ({ id: String(d.id), model: d.model ?? null, linked: !!d.linked, ...(d.last_seen ? { last_seen: d.last_seen } : {}) }));
   account.devices = devices;
   if (body.account && !account.email) account.email = body.account;
   if (save && !account.fromEnv) saveAccount(account, { home });

@@ -36,9 +36,10 @@ the computer don't need to share a network.
 npx -y @codedroid/mcp setup
 ```
 
-Adds CodeDroid to every client it finds (Claude Code, Codex, Antigravity, Cursor, VS Code, Claude
-Desktop, Windsurf, Zed), signs this computer in, and sets up any phone plugged in over adb. Use
-`--client=cursor,vscode` to pick clients and `--yes` to skip the confirmation. See the
+Three steps, each asked about first: adds CodeDroid to the clients it finds (Claude Code, Codex,
+Antigravity, Cursor, VS Code, Claude Desktop, Windsurf, Zed), all at once or one by one; signs
+this computer in; then sets up any phone plugged in over adb and connects to your phones one at a
+time. Use `--client=cursor,vscode` to pick clients and `--yes` to answer yes to everything. See the
 [setup command](docs/reference.md#setup-command).
 
 ### One client
