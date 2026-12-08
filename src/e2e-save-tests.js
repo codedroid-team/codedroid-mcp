@@ -2,7 +2,7 @@
 import os from "node:os";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { confinedFile } from "./adb-tool.js";
-import { readE2e } from "./e2e-model.js";
+import { linesOf, readE2e } from "./e2e-model.js";
 import { textOf } from "./flow.js";
 import { DEVICE_SCHEMA } from "./phones.js";
 
@@ -15,16 +15,23 @@ const CALL_TIMEOUT_MS = 120_000;
 const OLD_APP = /No tool named save_tests/;
 
 const cut = (s, n) => Array.from(s).slice(0, n).join("");
+// What the phone keeps, as the server does: newline, tab, the joiners, direction marks and soft hyphen of everyday text, and whole subdivision flags.
+const KEPT = new Set(["\n", "\t", "\u200c", "\u200d", "\u200e", "\u200f", "\u061c", "\u00ad"]);
+const INVISIBLE = /(\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F})|[\p{Cc}\p{Cf}]/gu;
 // Control and invisible format characters go first, so removing one cannot join two braces.
-const clean = (s) => s.replace(/\r\n?/g, "\n").replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : "")).replace(/\{(?=\{)/g, "{ ").replace(/\}(?=\})/g, "} ").trim();
+const clean = (s) => s.replace(/\r\n?/g, "\n").replace(INVISIBLE, (c, flag) => (flag || KEPT.has(c) ? c : "")).replace(/\{(?=\{)/g, "{ ").replace(/\}(?=\})/g, "} ").trim();
 const text = (value) => ({ content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }] });
 const failure = (message) => ({ ...text(message), isError: true });
 
-/** A case's Start, Steps, Expected and Cleanup text, from its lines in TESTCASES.md (the heading line is skipped). */
+/** A case's Start, Steps, Expected and Cleanup text, from its lines in TESTCASES.md (the heading line is skipped). A fenced line is never a field, as in the e2e model: it stays in the field it is in. */
 function sections(model, tc) {
+  const text = model.files["TESTCASES.md"].text;
+  const unfenced = new Set(linesOf(text).map((l) => l.n));
   const out = {};
   let key = null;
-  for (const line of model.files["TESTCASES.md"].text.split(/\r?\n/).slice(tc.lines[0], tc.lines[1])) {
+  for (const [i, line] of text.split(/\r?\n/).entries()) {
+    if (i < tc.lines[0] || i >= tc.lines[1]) continue;
+    if (!unfenced.has(i + 1)) { if (key) out[key].push(line); continue; }
     const f = line.match(FIELD);
     if (f) { key = f[1] === "Preconditions" ? "Start" : f[1]; out[key] = [f[2]]; } else if (OTHER_FIELD.test(line)) key = null; else if (key) out[key].push(line);
   }

@@ -49,7 +49,7 @@ const oneOf = (v, allowed) => allowed.includes(v);
 const words = (a) => `${a.slice(0, -1).join(", ")} or ${a.at(-1)}`;
 
 /** Non-fenced lines as { n, t } with 1-based numbers; `open` is the line of a fence never closed. */
-function linesOf(text) {
+export function linesOf(text) {
   const all = text.split(/\r?\n/);
   let fenced = 0;
   all.forEach((t, i) => { if (/^\s*```/.test(t)) fenced = fenced ? 0 : i + 1; });

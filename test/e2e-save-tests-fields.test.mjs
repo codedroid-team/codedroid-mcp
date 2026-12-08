@@ -68,6 +68,22 @@ test("without a retry, skipped keys carry no such note", async () => {
   assert.doesNotMatch(body, /reply was lost|Find them/);
 });
 
+test("a fenced field line inside Steps is not a field: the block stays in Steps", async () => {
+  const dir = suite("fence", "Preconditions: real start.\nSteps:\n1. Paste this:\n```\nStart: ghost\nExpected: ghost\nCleanup: ghost\n```\n2. Tap Save.\nExpected: saved.\nCleanup: delete it.");
+  const { sent } = await run(dir);
+  const t = sent[0].tests[0];
+  assert.equal(t.expected, "saved.");
+  assert.match(t.prompt, /Start: real start\./);
+  assert.match(t.prompt, /1\. Paste this:\n```\nStart: ghost\nExpected: ghost\nCleanup: ghost\n```\n2\. Tap Save\./);
+  assert.match(t.prompt, /Then clean up: delete it\./);
+});
+test("the joiners, direction marks and flags the phone keeps are kept; other invisible characters go", async () => {
+  const kept = "family \u{1F468}\u200d\u{1F469} and \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645, \u200fok\u200e, co\u00adop, \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+  const dir = suite("joiners", `Steps:\n1. Tap.\nExpected: ${kept} x\u200by\u{E0041}z.`);
+  const { sent } = await run(dir);
+  assert.equal(sent[0].tests[0].expected, `${kept} xyz.`);
+});
+
 let bad = 0;
 for (const [n, f] of tests) {
   try { await f(); console.log("ok  ", n); } catch (e) { bad++; console.log("FAIL", n, "\n   ", e.message.split("\n").slice(0, 6).join("\n    ")); }
