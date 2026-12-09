@@ -64,6 +64,8 @@ export const DEFAULTS = {
 const LIMITS = { maxFps: [1, 60], maxSize: [480, 2160] };
 /** A cast nobody watches for this long stops: a page never opened, or closed. */
 export const IDLE_MS = 2 * 60_000;
+/** Ended casts whose page can still say why and restart them; the oldest is forgotten past this. */
+const ENDED_KEPT = 20;
 /** How long start() waits for the server's first frame; the encoder takes a few seconds. */
 const START_TIMEOUT_MS = 25_000;
 /**
@@ -420,6 +422,8 @@ export class ScreencastHub {
     /** key → the start under way */
     this._starting = new Map();
     this._byToken = new Map();
+    /** token of an ended cast → {selector, maxFps, maxSize, label, reason, nextToken} */
+    this._ended = new Map();
     this._wss = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT_BYTES });
     this._adbBinary = null;
     this._closed = false;
@@ -530,7 +534,18 @@ export class ScreencastHub {
         log: this._log,
       });
     }
-    const cast = { token: randomBytes(16).toString("hex"), key: target.key, kind: target.kind, label: target.label, source, viewers: new Set(), idleTimer: null, keyFrameAskedAt: 0 };
+    const cast = {
+      token: randomBytes(16).toString("hex"),
+      key: target.key,
+      kind: target.kind,
+      label: target.label,
+      // What restart() starts again: a paired phone by its pairing, so it may move between adb and CodeDroid.
+      restart: { selector: target.pairing ? deviceKey(target.pairing) : target.serial, maxFps: settings.maxFps, maxSize: settings.maxSize },
+      source,
+      viewers: new Set(),
+      idleTimer: null,
+      keyFrameAskedAt: 0,
+    };
     this._casts.set(target.key, cast);
     this._byToken.set(cast.token, cast);
     source.onclose = (reason) => {
@@ -541,9 +556,34 @@ export class ScreencastHub {
       await source.start();
     } catch (e) {
       this._forget(cast);
+      // Its URL was never given out: no page to restart it from.
+      this._ended.delete(cast.token);
       throw e;
     }
     this._touch(cast);
+    return cast;
+  }
+
+  /**
+   * Starts again the phone's cast that ran under [token], as start() would now (adb or CodeDroid,
+   * whichever reaches it), resolving start()'s description. Pages of one ended cast share one new cast.
+   */
+  async restart(token) {
+    if (this._closed) throw new Error("The daemon is shutting down.");
+    const running = this._byToken.get(token);
+    if (running) {
+      this._touch(running);
+      return this._describe(running, true);
+    }
+    const ended = this._ended.get(token);
+    if (!ended) throw Object.assign(new Error("No such screencast."), { status: 404 });
+    const next = ended.nextToken && this._byToken.get(ended.nextToken);
+    if (next) {
+      this._touch(next);
+      return this._describe(next, true);
+    }
+    const cast = await this.start({ device: ended.selector, max_fps: ended.maxFps, max_size: ended.maxSize });
+    ended.nextToken = /\/cast\/([0-9a-f]{32})\//.exec(cast.url)[1];
     return cast;
   }
 
@@ -626,6 +666,8 @@ export class ScreencastHub {
     clearTimeout(cast.idleTimer);
     if (this._casts.get(cast.key) === cast) this._casts.delete(cast.key);
     this._byToken.delete(cast.token);
+    this._ended.set(cast.token, { ...cast.restart, label: cast.label, reason: String(reason ?? "The stream ended."), nextToken: null });
+    if (this._ended.size > ENDED_KEPT) this._ended.delete(this._ended.keys().next().value);
     for (const ws of cast.viewers) {
       if (reason && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: "ended", reason: String(reason) }));
       ws.close(1001, "the screencast ended");
@@ -655,7 +697,18 @@ export class ScreencastHub {
   /** Serves /cast/<token>/ (the page); true when the request was one of this hub's. */
   handleRequest(req, res, url) {
     if (!url.pathname.startsWith("/cast/")) return false;
+    const restart = /^\/cast\/([0-9a-f]{32})\/restart$/.exec(url.pathname);
+    if (restart) {
+      this._handleRestart(req, res, restart[1]);
+      return true;
+    }
     const { status, cast, ws } = this._castFor(req, url);
+    // An ended cast's page still opens, on why it ended and its Restart button.
+    const ended = status === 404 && req.method === "GET" && this._ended.get(/^\/cast\/([0-9a-f]{32})\/$/.exec(url.pathname)?.[1]);
+    if (ended) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(page({ label: ended.label }, ended.reason));
+      return true;
+    }
     if (status) {
       res.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(status === 403 ? "localhost only" : "no such screencast; start one with the screencast tool");
       return true;
@@ -670,6 +723,22 @@ export class ScreencastHub {
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(page(cast));
     return true;
+  }
+
+  /** POST /cast/<token>/restart, from the page's Restart button: {url, label} of the cast to go to, or {error}. */
+  async _handleRestart(req, res, token) {
+    const json = (status, body) => res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
+    if (!isLoopback(req.headers.host) || !originAllowed(req.headers.origin, req.headers.host)) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("localhost only");
+      return;
+    }
+    if (req.method !== "POST") return json(405, { error: "POST only" });
+    try {
+      const cast = await this.restart(token);
+      json(200, { url: cast.url, label: cast.label });
+    } catch (e) {
+      json(e.status === 404 ? 404 : 502, { error: e.message });
+    }
   }
 
   /** The page's WebSocket at /cast/<token>/ws; true when the upgrade was one of this hub's. */
@@ -763,7 +832,11 @@ export class ScreencastHub {
   }
 }
 
-function page(cast) {
+/** [value] as a script literal that cannot close the page's <script>. */
+const scriptValue = (value) => JSON.stringify(value).replace(/</g, "\\u003c");
+
+/** The viewer page; [endedReason]: the cast has ended, and the page opens on why, with Restart. */
+function page(cast, endedReason = null) {
   return `<!doctype html>
 <meta charset="utf-8">
 <title>CodeDroid screencast</title>
@@ -778,6 +851,17 @@ function page(cast) {
   label { color: #aaa; display: flex; gap: 4px; align-items: center; margin-left: 6px; }
   #status { color: #999; min-height: 1.2em; }
   #notice { color: #e8b04a; min-height: 1.2em; text-align: center; max-width: 95vw; }
+  #ended { position: fixed; inset: 0; background: rgba(8, 8, 8, .78); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #ended[hidden] { display: none; }
+  #ended .card { background: #1c1c1e; border: 1px solid #3a3a3d; border-radius: 12px; padding: 28px 32px; max-width: 440px; text-align: center; }
+  #ended h1 { font-size: 22px; margin: 0 0 10px; color: #fff; }
+  #ended-reason { font-size: 15px; color: #f2f2f2; overflow-wrap: anywhere; }
+  #ended-hint { color: #aaa; line-height: 1.5; margin: 12px 0 20px; }
+  #restart { background: #fff; color: #111; border: 0; font-weight: 600; font-size: 16px; padding: 11px 26px; border-radius: 999px; }
+  #restart:hover { background: #e6e6e6; }
+  #restart:disabled { opacity: .55; cursor: default; }
+  #restart-error { color: #ff9a9a; margin-top: 14px; min-height: 1.2em; overflow-wrap: anywhere; }
+  #restart-error:empty { display: none; }
 </style>
 <div id="bar">
   <button data-key="back" title="Back">Back</button>
@@ -789,14 +873,28 @@ function page(cast) {
 <canvas id="screen" width="2" height="2" tabindex="0"></canvas>
 <div id="status">Connecting</div>
 <div id="notice"></div>
+<div id="ended" hidden role="alert">
+  <div class="card">
+    <h1>Screencast ended</h1>
+    <div id="ended-reason">The stream ended.</div>
+    <p id="ended-hint">The picture behind this is the last frame, not live. If the phone was unplugged, connect it again over USB or Wireless debugging first, then restart.</p>
+    <button id="restart" type="button">Restart screencast</button>
+    <div id="restart-error"></div>
+  </div>
+</div>
 <script>
   const canvas = document.getElementById("screen");
   const status = document.getElementById("status");
   const notice = document.getElementById("notice");
   const videoButton = document.getElementById("video");
   const controlBox = document.getElementById("control");
+  const endedBox = document.getElementById("ended");
+  const endedReason = document.getElementById("ended-reason");
+  const restartButton = document.getElementById("restart");
+  const restartError = document.getElementById("restart-error");
   const context = canvas.getContext("2d");
-  const label = ${JSON.stringify(cast.label)};
+  const label = ${scriptValue(cast.label)};
+  const initialEnded = ${scriptValue(endedReason)};
   let ws = null;
   let source = null;
   let mode = "h264";
@@ -824,6 +922,33 @@ function page(cast) {
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => { notice.textContent = ""; }, 6000);
   };
+  function showEnded(reason) {
+    live = false;
+    const why = (reason || "The stream ended").replace(/[. ]+$/, "") + ".";
+    endedReason.textContent = why.charAt(0).toUpperCase() + why.slice(1);
+    restartError.textContent = "";
+    restartButton.disabled = false;
+    restartButton.textContent = "Restart screencast";
+    endedBox.hidden = false;
+    document.title = "Screencast ended: " + label;
+    say("Ended: " + why);
+    restartButton.focus();
+  }
+  restartButton.addEventListener("click", async () => {
+    restartButton.disabled = true;
+    restartButton.textContent = "Restarting...";
+    restartError.textContent = "";
+    try {
+      const res = await fetch("restart", { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Restart failed (HTTP " + res.status + ").");
+      location.href = body.url;
+    } catch (e) {
+      restartError.textContent = e.message === "Failed to fetch" ? "Could not reach the daemon on this computer." : e.message;
+      restartButton.disabled = false;
+      restartButton.textContent = "Try again";
+    }
+  });
   const send = (message) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); };
   controlBox.checked = localStorage.getItem("codedroid-cast-control") !== "off";
   const syncControl = () => {
@@ -963,6 +1088,7 @@ function page(cast) {
         source = message.source;
         document.title = "CodeDroid screencast: " + (message.label || message.name || "");
         live = true;
+        endedBox.hidden = true;
         say("Live: " + (message.label || message.name));
         if (source === "phone" && message.video === "needs_consent") tell("Screenshots, about 3 a second. For video, press Video and tap Start on the phone, or set the phone up once over USB (npx -y @codedroid/mcp setup).");
       } else if (message.type === "ended") {
@@ -971,11 +1097,7 @@ function page(cast) {
       } else if (message.type === "mode") setMode(message.mode);
       else if (message.type === "notice") tell(message.message);
     };
-    ws.onclose = (event) => {
-      live = false;
-      const why = "The screencast ended" + (ended ? ": " + (ended.endsWith(".") ? ended.slice(0, -1) : ended) : event.reason ? ": " + event.reason : "") + ".";
-      say(why + " Start it again with the screencast tool, then reload.");
-    };
+    ws.onclose = (event) => showEnded(ended || (event.reason ? "The stream ended: " + event.reason : null));
     ws.onerror = () => {
       live = false;
       say("Could not reach the daemon.");
@@ -1034,7 +1156,7 @@ function page(cast) {
     typed = "";
   };
   document.addEventListener("keydown", (event) => {
-    if (!controlBox.checked || event.target === controlBox) return;
+    if (!controlBox.checked || event.target === controlBox || !endedBox.hidden) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Backspace" || event.key === "Enter") {
       flushText();
@@ -1047,7 +1169,7 @@ function page(cast) {
     event.preventDefault();
   });
   document.addEventListener("paste", (event) => {
-    if (!controlBox.checked) return;
+    if (!controlBox.checked || !endedBox.hidden) return;
     const pasted = event.clipboardData.getData("text");
     if (!pasted) return;
     flushText();
@@ -1075,7 +1197,8 @@ function page(cast) {
       }
     } else keyWait = 0;
   }, 1000);
-  connect();
+  if (initialEnded) showEnded(initialEnded);
+  else connect();
 </script>
 `;
 }

@@ -373,6 +373,36 @@ try {
   assert.equal(children.length, before + 1, "one scrcpy-server");
   await tool.handler({ action: "stop" });
 
+  // An ended cast: its page still opens, on why it ended, and its Restart starts the phone's cast again.
+  const endedUrl = /https?:\/\/\S+/.exec((await tool.handler({ device: "emulator-5554" })).content[0].text)[0];
+  const livePage = await (await fetch(endedUrl)).text();
+  assert.match(livePage, /id="ended" hidden/);
+  assert.match(livePage, /Restart screencast/);
+  await tool.handler({ action: "stop", device: "emulator-5554" });
+  const endedPage = await fetch(endedUrl);
+  assert.equal(endedPage.status, 200, "the page outlives its cast");
+  const endedHtml = await endedPage.text();
+  assert.match(endedHtml, /const initialEnded = "stopped";/);
+  assert.match(endedHtml, /showEnded\(initialEnded\)/);
+  const restartAt = (url, init = { method: "POST" }) => fetch(`${url}restart`, init);
+  const restarted = await restartAt(endedUrl);
+  assert.equal(restarted.status, 200);
+  const { url: newUrl, label: newLabel } = await restarted.json();
+  assert.match(newUrl, /\/cast\/[0-9a-f]{32}\/$/);
+  assert.notEqual(newUrl, endedUrl);
+  assert.equal(newLabel, "sdk_gphone64_arm64");
+  assert.equal(hub.status().length, 1);
+  assert.equal(hub.status()[0].settings.maxFps, 30, "the ended cast's settings");
+  assert.equal((await fetch(newUrl)).status, 200);
+  assert.equal((await (await restartAt(endedUrl)).json()).url, newUrl, "a second page of the ended cast joins the new one");
+  assert.equal((await (await restartAt(newUrl)).json()).url, newUrl, "a running cast restarts as itself");
+  assert.equal(hub.status().length, 1);
+  assert.equal((await restartAt(`http://127.0.0.1:${port}/cast/${"0".repeat(32)}/`)).status, 404);
+  assert.equal((await restartAt(endedUrl, { method: "GET" })).status, 405);
+  assert.equal((await restartAt(endedUrl, { method: "POST", headers: { origin: "http://evil.example" } })).status, 403);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/cast/${"0".repeat(32)}/`)).status, 404, "a token never given out");
+  await tool.handler({ action: "stop" });
+
   // adb failing before the server runs: the reply says so, and no rejection is left unhandled.
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);

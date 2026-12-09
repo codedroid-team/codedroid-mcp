@@ -164,6 +164,12 @@ password fields) show black, as in `take_screenshot`. The page lives at
 `http://127.0.0.1:<port>/cast/<token>/` on the daemon: the token is random and the daemon answers
 loopback only, so nothing else on the computer or the network can watch or drive.
 
+When a stream ends (the phone unplugged, nobody watching, a stop), the page says why over the last
+frame, with a **Restart screencast** button: it starts that phone's stream again, over adb or
+through CodeDroid, whichever reaches the phone then, and moves the page onto it, with no agent in
+between. An unplugged phone needs USB or Wireless debugging back first. The page's address keeps
+opening on that message after the stream ends, so a reload or a second tab can restart it too.
+
 ## Live view: the viewer
 
 ```bash

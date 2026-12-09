@@ -1,7 +1,7 @@
 {
   "name": "codedroid",
   "displayName": "CodeDroid",
-  "version": "0.1.45",
+  "version": "0.1.46",
   "description": "CodeDroid lets Claude test the Android app you are building on your own phone. Its tools act only while a debug build of your app is in front (or a permission prompt, installer screen or system dialog), and refuse in every other app. It has no free-text task tool. Requires the CodeDroid app from Google Play.",
   "author": {
     "name": "CodeDroid",
