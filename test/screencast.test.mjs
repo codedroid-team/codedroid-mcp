@@ -85,11 +85,14 @@ const adbCalls = [];
 const children = [];
 const servers = new Map();
 const allServers = [];
+const EMULATOR = "emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:1\n";
+/** The emulator's line in `adb devices -l`: "" while it is unplugged. */
+let emulatorLine = EMULATOR;
 /** adb as phone-setup.js adbRunner gives it: args to output. `forward` opens a real port, as adb does, where the fake server will listen. */
 const adb = async (args, { serial } = {}) => {
   adbCalls.push({ serial, args });
   if (args[0] === "devices") {
-    return "List of devices attached\nemulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:1\nR5CT1          device usb:1-1 product:e1q model:SM_S921U device:e1q transport_id:2\n";
+    return `List of devices attached\n${emulatorLine}R5CT1          device usb:1-1 product:e1q model:SM_S921U device:e1q transport_id:2\n`;
   }
   if (args[0] === "push") return "1 file pushed";
   if (args[0] === "forward" && args[1] === "tcp:0") {
@@ -169,7 +172,7 @@ try {
   ]);
 
   // Naming the phone: an adb serial outright; a pairing, by its model on adb; two paired and none named.
-  assert.deepEqual(await hub.targetFor("emulator-5554"), { kind: "adb", key: "emulator-5554", serial: "emulator-5554", pairing: null, label: "sdk_gphone64_arm64" });
+  assert.deepEqual(await hub.targetFor("emulator-5554"), { kind: "adb", key: "emulator-5554", serial: "emulator-5554", model: "sdk_gphone64_arm64", pairing: null, label: "sdk_gphone64_arm64" });
   assert.equal((await hub.targetFor("samsung")).serial, "R5CT1", "a pairing found by the model adb lists");
   const bySerial = await hub.targetFor("R5CT1");
   assert.equal(bySerial.pairing?.device.id, "dev-s24", "a paired phone named by its serial keeps its pairing, so its lease is asked");
@@ -401,6 +404,17 @@ try {
   assert.equal((await restartAt(endedUrl, { method: "GET" })).status, 405);
   assert.equal((await restartAt(endedUrl, { method: "POST", headers: { origin: "http://evil.example" } })).status, 403);
   assert.equal((await fetch(`http://127.0.0.1:${port}/cast/${"0".repeat(32)}/`)).status, 404, "a token never given out");
+  await tool.handler({ action: "stop" });
+  // Unplugged: Restart says to connect it; back over Wireless debugging under a new serial, Restart finds it by its model.
+  emulatorLine = "";
+  const unplugged = await restartAt(newUrl);
+  assert.equal(unplugged.status, 502);
+  assert.equal((await unplugged.json()).error, "sdk_gphone64_arm64 (emulator-5554) is not on this computer's adb. Connect it over USB or Wireless debugging, then try again.");
+  emulatorLine = EMULATOR.replace("emulator-5554", "192.168.1.20:5555");
+  const wireless = await restartAt(newUrl);
+  assert.equal(wireless.status, 200);
+  assert.equal(hub.status()[0].serial, "192.168.1.20:5555");
+  emulatorLine = EMULATOR;
   await tool.handler({ action: "stop" });
 
   // adb failing before the server runs: the reply says so, and no rejection is left unhandled.

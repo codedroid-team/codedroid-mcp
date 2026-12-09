@@ -422,7 +422,7 @@ export class ScreencastHub {
     /** key → the start under way */
     this._starting = new Map();
     this._byToken = new Map();
-    /** token of an ended cast → {selector, maxFps, maxSize, label, reason, nextToken} */
+    /** token of an ended cast → {selector, adb, maxFps, maxSize, label, reason, nextToken} */
     this._ended = new Map();
     this._wss = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT_BYTES });
     this._adbBinary = null;
@@ -445,21 +445,21 @@ export class ScreencastHub {
   }
 
   /**
-   * The phone [selector] names, and how to reach it: {kind: "adb", key: serial, serial, pairing,
-   * label} when it is on adb (an adb serial itself, a pairing's, a pairing matched by model, or an
+   * The phone [selector] names, and how to reach it: {kind: "adb", key: serial, serial, model,
+   * pairing, label} when it is on adb (an adb serial itself, a pairing's, a pairing matched by model, or an
    * adb model), else {kind: "phone", key, pairing, label} through CodeDroid.
    */
   async targetFor(selector) {
     const wanted = String(selector ?? "").trim();
     const attached = await this._attached();
     const list = attached.length ? attached.map((d) => `${d.serial}${d.model ? ` (${d.model})` : ""}`).join(", ") : "none";
-    const onAdb = (serial, pairing, label) => ({ kind: "adb", key: serial, serial, pairing, label });
+    const onAdb = (device, pairing, label) => ({ kind: "adb", key: device.serial, serial: device.serial, model: device.model ?? null, pairing, label });
     const pairings = this._phones.sync().map((e) => e.pairing);
     const own = attached.find((d) => d.serial === wanted);
     if (own) {
       // A paired phone named by its serial keeps its pairing, so the page's input still asks its lease.
       const paired = pairings.find((p) => p.serial === own.serial);
-      return onAdb(own.serial, paired ?? null, paired ? describeHost(paired) : (own.model ?? own.serial));
+      return onAdb(own, paired ?? null, paired ? describeHost(paired) : (own.model ?? own.serial));
     }
     let pairing;
     if (wanted) {
@@ -468,17 +468,18 @@ export class ScreencastHub {
       } catch (e) {
         // Not a pairing: a device on adb named by its model, as adb lists it, such as an emulator with no CodeDroid.
         const byModel = attached.filter((d) => d.model?.toLowerCase().includes(wanted.toLowerCase()));
-        if (byModel.length === 1) return onAdb(byModel[0].serial, null, byModel[0].model);
+        if (byModel.length === 1) return onAdb(byModel[0], null, byModel[0].model);
         throw new Error(this._adb ? `${e.message} On adb: ${list}.` : e.message);
       }
     } else if (pairings.length === 1) pairing = pairings[0];
-    else if (!pairings.length && attached.length === 1) return onAdb(attached[0].serial, null, attached[0].model ?? attached[0].serial);
+    else if (!pairings.length && attached.length === 1) return onAdb(attached[0], null, attached[0].model ?? attached[0].serial);
     else if (!pairings.length) throw new Error(this._adb ? `Name the phone with device: on adb are ${list}.` : "This computer is not paired with a phone.");
     else throw new Error(`${pairings.length} phones are paired; say which with device (an id, a model, or an adb serial): ${pairings.map(describeHost).join(", ")}.`);
     const label = describeHost(pairing);
-    if (pairing.serial && attached.some((d) => d.serial === pairing.serial)) return onAdb(pairing.serial, pairing, label);
+    const bySerial = pairing.serial && attached.find((d) => d.serial === pairing.serial);
+    if (bySerial) return onAdb(bySerial, pairing, label);
     const matches = attached.filter((d) => d.model && pairing.device?.model && modelMatches(pairing.device.model, d.model));
-    if (matches.length === 1) return onAdb(matches[0].serial, pairing, label);
+    if (matches.length === 1) return onAdb(matches[0], pairing, label);
     if (matches.length > 1) throw new Error(`Several devices on adb are ${pairing.device.model}; pass its adb serial as device: ${list}.`);
     if (!this._openPhone) {
       throw new Error(`${label} is not on this computer's adb (on adb: ${list}). Connect the phone with USB debugging or Wireless debugging, then try again.`);
@@ -540,7 +541,13 @@ export class ScreencastHub {
       kind: target.kind,
       label: target.label,
       // What restart() starts again: a paired phone by its pairing, so it may move between adb and CodeDroid.
-      restart: { selector: target.pairing ? deviceKey(target.pairing) : target.serial, maxFps: settings.maxFps, maxSize: settings.maxSize },
+      restart: {
+        selector: target.pairing ? deviceKey(target.pairing) : target.serial,
+        // A phone on adb with no pairing: its serial changes when it comes back over Wireless debugging, its model does not.
+        adb: target.kind === "adb" ? { serial: target.serial, model: target.model } : null,
+        maxFps: settings.maxFps,
+        maxSize: settings.maxSize,
+      },
       source,
       viewers: new Set(),
       idleTimer: null,
@@ -582,9 +589,27 @@ export class ScreencastHub {
       this._touch(next);
       return this._describe(next, true);
     }
-    const cast = await this.start({ device: ended.selector, max_fps: ended.maxFps, max_size: ended.maxSize });
+    const cast = await this.start({ device: await this._restartSelector(ended), max_fps: ended.maxFps, max_size: ended.maxSize }).catch(async (e) => {
+      // A phone that was on adb and is not now: say so, not why another way to reach it failed.
+      if (ended.adb && !(await this._attached()).some((d) => d.serial === ended.adb.serial)) throw this._unplugged(ended);
+      throw e;
+    });
     ended.nextToken = /\/cast\/([0-9a-f]{32})\//.exec(cast.url)[1];
     return cast;
+  }
+
+  /** How to name an ended cast's phone to start() now: a phone with no pairing by its serial, or by its model under a new one. */
+  async _restartSelector(ended) {
+    if (!ended.adb || ended.selector !== ended.adb.serial) return ended.selector;
+    const attached = await this._attached();
+    if (attached.some((d) => d.serial === ended.adb.serial)) return ended.selector;
+    const same = ended.adb.model ? attached.filter((d) => d.model === ended.adb.model) : [];
+    if (same.length === 1) return same[0].serial;
+    throw this._unplugged(ended);
+  }
+
+  _unplugged(ended) {
+    return new Error(`${ended.label} (${ended.adb.serial}) is not on this computer's adb. Connect it over USB or Wireless debugging, then try again.`);
   }
 
   /**
