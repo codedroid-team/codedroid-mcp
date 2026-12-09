@@ -88,11 +88,16 @@ const allServers = [];
 const EMULATOR = "emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:1\n";
 /** The emulator's line in `adb devices -l`: "" while it is unplugged. */
 let emulatorLine = EMULATOR;
+const SAMSUNG = "R5CT1          device usb:1-1 product:e1q model:SM_S921U device:e1q transport_id:2\n";
+/** The Samsung's line: "" while it is unplugged. */
+let samsungLine = SAMSUNG;
+/** Recovery at test speed. */
+const FAST = { windowMs: 400, delays: [20], upgradeMs: 50, upgradeRetryMs: 200 };
 /** adb as phone-setup.js adbRunner gives it: args to output. `forward` opens a real port, as adb does, where the fake server will listen. */
 const adb = async (args, { serial } = {}) => {
   adbCalls.push({ serial, args });
   if (args[0] === "devices") {
-    return `List of devices attached\n${emulatorLine}R5CT1          device usb:1-1 product:e1q model:SM_S921U device:e1q transport_id:2\n`;
+    return `List of devices attached\n${emulatorLine}${samsungLine}`;
   }
   if (args[0] === "push") return "1 file pushed";
   if (args[0] === "forward" && args[1] === "tcp:0") {
@@ -136,7 +141,7 @@ const samsungLink = {
 };
 const phones = { sync: () => pairings.map((pairing) => ({ pairing, manager: { current: pairing.device.id === "dev-s24" ? samsungLink : null } })) };
 
-const hub = new ScreencastHub({ phones, adb, spawnShell, serverJar: async () => "/fake/scrcpy-server", idleMs: 300 });
+const hub = new ScreencastHub({ phones, adb, spawnShell, serverJar: async () => "/fake/scrcpy-server", idleMs: 300, recovery: FAST });
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (!hub.handleRequest(req, res, url)) res.writeHead(404).end();
@@ -322,15 +327,41 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 450));
   assert.ok(children[1].killed, "stopped when nobody watched");
   assert.equal(hub.status().length, 0);
+  // A server that dies on a phone still on adb starts again, under the same page.
   const dying = await tool.handler({ device: "R5CT1" });
   assert.equal(dying.isError, undefined, dying.content[0].text);
-  const watcher = open(/https?:\/\/\S+/.exec(dying.content[0].text)[0]);
-  const gone = closed(watcher);
-  await new Promise((resolve) => watcher.once("message", resolve));
+  const dyingUrl = /https?:\/\/\S+/.exec(dying.content[0].text)[0];
+  const watcher = open(dyingUrl);
+  const watcherSaid = [];
+  watcher.on("message", (data, isBinary) => isBinary || watcherSaid.push(JSON.parse(data)));
+  await waitFor(() => watcherSaid.length, "the hello");
   children[2].stderr.emit("data", "[server] ERROR: Could not capture\n");
   children[2].emit("exit", 1);
+  await waitFor(() => watcherSaid.some((m) => m.type === "reconnecting"), "the page told");
+  assert.equal(watcherSaid.find((m) => m.type === "reconnecting").message, "scrcpy-server on R5CT1 exited (1). Starting it again.");
+  await waitFor(() => watcherSaid.filter((m) => m.type === "hello").length === 2, "the new stream");
+  assert.equal(children.length, 4, "a new scrcpy-server");
+  assert.deepEqual(watcherSaid.at(-1), { type: "notice", message: "Reconnected: video over adb (R5CT1)." });
+  assert.equal(hub.status().length, 1);
+  assert.equal(hub.status()[0].url, dyingUrl, "the same page");
+  // Unplugged with no other way to it: the page waits, and the stream continues when it is back.
+  const saidBefore = watcherSaid.length;
+  samsungLine = "";
+  servers.get("R5CT1").close();
+  await waitFor(() => watcherSaid.slice(saidBefore).some((m) => m.type === "reconnecting"), "the page told");
+  assert.equal(watcherSaid.slice(saidBefore).find((m) => m.type === "reconnecting").message, "The phone left adb (unplugged, or Wireless debugging dropped). Connect it again and the stream continues here.");
+  assert.equal(hub.status()[0].state, "reconnecting");
+  samsungLine = SAMSUNG;
+  await waitFor(() => watcherSaid.filter((m) => m.type === "hello").length === 3, "the stream back");
+  assert.equal(hub.status()[0].state, undefined);
+  // Gone for longer than the window: the cast ends, saying why.
+  const gone = closed(watcher);
+  samsungLine = "";
+  servers.get("R5CT1").close();
   assert.equal((await gone).code, 1001);
+  assert.deepEqual(watcherSaid.at(-1), { type: "ended", reason: "The stream from R5CT1 ended. Samsung SM-S921U (dev-s24) did not come back on this computer's adb." });
   assert.equal(hub.status().length, 0);
+  samsungLine = SAMSUNG;
 
   // Over adb the phone's lease still decides: another computer's agent holds the Samsung.
   const leased = await tool.handler({ device: "samsung" });
@@ -465,6 +496,7 @@ try {
   await silent.close();
 
   await relayCasts();
+  await switchingCasts();
   console.log("screencast.test.mjs: ALL PASS");
 } finally {
   await hub.close();
@@ -536,7 +568,7 @@ async function relayCasts() {
 
   let phone = fakeCodeDroid();
   const timing = { staleInputMs: 300, quietMs: 150, pingTimeoutMs: 150, checkMs: 50 };
-  const relayHub = new ScreencastHub({ phones, adb: null, openPhone: () => phone.open(), idleMs: 60_000, relayTiming: timing });
+  const relayHub = new ScreencastHub({ phones, adb: null, openPhone: () => phone.open(), idleMs: 60_000, relayTiming: timing, recovery: FAST });
   relayHub.baseUrl = hub.baseUrl;
   const relayTool = createScreencastTool(relayHub);
   // The hub serves its own pages: route this one's through the test server too.
@@ -655,7 +687,7 @@ async function relayCasts() {
     await phone.closed;
     assert.equal(relayHub.status().length, 0);
 
-    // A link that stops answering (half-open, the phone gone) ends the cast: the page is told why.
+    // A link that stops answering (half-open, the phone gone): the page waits while a new link opens.
     phone = fakeCodeDroid();
     const quiet = await relayTool.handler({ device: "pixel" });
     assert.equal(quiet.isError, undefined, quiet.content[0].text);
@@ -663,12 +695,21 @@ async function relayCasts() {
     const quietSaid = [];
     quietViewer.on("message", (data, isBinary) => isBinary || quietSaid.push(JSON.parse(data)));
     await new Promise((resolve) => quietViewer.on("open", resolve));
+    const mutedPhone = phone;
+    mutedPhone.muted = true;
+    await waitFor(() => quietSaid.some((m) => m.type === "reconnecting"), "the page told");
+    assert.equal(quietSaid.find((m) => m.type === "reconnecting").message, "Pixel 9 (dev-pixel) stopped answering. Reconnecting.");
+    phone = fakeCodeDroid();
+    await waitFor(() => quietSaid.filter((m) => m.type === "hello").length === 2, "the new link");
+    assert.deepEqual(quietSaid.at(-1), { type: "notice", message: "Reconnected: screenshots through CodeDroid, about 3 a second." });
+    await mutedPhone.closed;
+    // Lost again, and the phone's CodeDroid now refuses: the cast ends after the window, saying why.
     const gone = closed(quietViewer);
     phone.muted = true;
+    phone = fakeCodeDroid({ tools: false });
     assert.deepEqual(await gone, { code: 1001, reason: "the screencast ended" });
-    assert.deepEqual(quietSaid.at(-1), { type: "ended", reason: "Pixel 9 (dev-pixel) stopped answering." });
+    assert.match(quietSaid.at(-1).reason, /^Pixel 9 \(dev-pixel\) stopped answering\. CodeDroid on Pixel 9 \(dev-pixel\) is older than screencasts through CodeDroid/);
     assert.equal(relayHub.status().length, 0);
-    await phone.closed;
 
     // A CodeDroid from before casts: told to update, or to use adb.
     phone = fakeCodeDroid({ tools: false });
@@ -705,5 +746,124 @@ async function relayCasts() {
     assert.ok(!phone.calls.some((c) => c.name === "cast_start"), "no cast started on the phone");
   } finally {
     await relayHub.close();
+  }
+}
+
+// ---------------------------------------------------------------- one cast, moving between adb and CodeDroid
+
+async function switchingCasts() {
+  let phone = fakeCodeDroid();
+  const timing = { staleInputMs: 300, quietMs: 150, pingTimeoutMs: 150, checkMs: 50 };
+  const logged = [];
+  const switchHub = new ScreencastHub({
+    phones,
+    adb,
+    spawnShell,
+    serverJar: async () => "/fake/scrcpy-server",
+    openPhone: () => phone.open(),
+    idleMs: 60_000,
+    relayTiming: timing,
+    recovery: FAST,
+    log: (line) => logged.push(line),
+  });
+  switchHub.baseUrl = hub.baseUrl;
+  const switchTool = createScreencastTool(switchHub);
+  const serve = server.listeners("request")[0];
+  const upgrade = server.listeners("upgrade")[0];
+  server.removeAllListeners("request").removeAllListeners("upgrade");
+  server.on("request", (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    if (!switchHub.handleRequest(req, res, url)) serve(req, res);
+  });
+  server.on("upgrade", (req, socket, head) => {
+    if (!switchHub.handleUpgrade(req, socket, head)) upgrade(req, socket, head);
+  });
+  try {
+    // On adb: scrcpy's video. The cast is the phone's, whichever way it is reached.
+    const started = await switchTool.handler({ device: "samsung" });
+    assert.equal(started.isError, undefined, started.content[0].text);
+    assert.match(started.content[0].text, /h264 up to 30 fps over adb/);
+    const url = /https?:\/\/\S+/.exec(started.content[0].text)[0];
+    assert.match((await switchTool.handler({ device: "R5CT1" })).content[0].text, /^Already streaming/, "by its serial too: one cast");
+    const viewer = open(url);
+    const said = [];
+    viewer.on("message", (data, isBinary) => isBinary || said.push(JSON.parse(data)));
+    await waitFor(() => said.length, "the hello");
+    assert.equal(said[0].source, "adb");
+
+    // Unplugged: the same page goes on through CodeDroid, no button.
+    samsungLine = "";
+    servers.get("R5CT1").close();
+    await waitFor(() => said.some((m) => m.type === "reconnecting"), "the page told");
+    assert.equal(said.find((m) => m.type === "reconnecting").message, "The phone left adb (unplugged, or Wireless debugging dropped). Continuing through CodeDroid.");
+    await waitFor(() => said.filter((m) => m.type === "hello").length === 2, "the stream through CodeDroid");
+    assert.equal(said.filter((m) => m.type === "hello")[1].source, "phone");
+    assert.deepEqual(said.at(-1), { type: "notice", message: "Switched: screenshots through CodeDroid, about 3 a second." });
+    assert.equal(switchHub.status().length, 1);
+    assert.equal(switchHub.status()[0].source, "phone");
+    assert.equal(switchHub.status()[0].url, url, "the same page");
+    assert.ok(phone.calls.some((c) => c.name === "cast_start"));
+    // Input goes to the phone the new way.
+    viewer.send(JSON.stringify({ type: "key", key: "back" }));
+    await waitFor(() => phone.calls.some((c) => c.name === "cast_input" && c.args.key === "back"), "input through CodeDroid");
+
+    // Plugged in again: back on adb's video once it runs, and the link through CodeDroid closes.
+    const childrenBefore = children.length;
+    samsungLine = SAMSUNG;
+    await waitFor(() => said.filter((m) => m.type === "hello").length === 3, "back on adb");
+    assert.equal(said.filter((m) => m.type === "hello")[2].source, "adb");
+    assert.deepEqual(said.at(-1), { type: "notice", message: "Switched: video over adb (R5CT1)." });
+    assert.equal(children.length, childrenBefore + 1);
+    await phone.closed;
+    assert.ok(phone.calls.some((c) => c.name === "cast_stop"), "the cast on the phone stopped");
+    assert.equal(switchHub.status()[0].source, "adb");
+
+    // scrcpy-server failing to start on a paired phone: the cast starts through CodeDroid instead.
+    await switchTool.handler({ action: "stop" });
+    phone = fakeCodeDroid();
+    const failingSpawn = switchHub._spawnShell;
+    switchHub._spawnShell = (serial, command) => {
+      const child = failingSpawn(serial, command);
+      setImmediate(() => child.emit("exit", 1));
+      return child;
+    };
+    const fallback = await switchTool.handler({ device: "samsung" });
+    switchHub._spawnShell = failingSpawn;
+    assert.equal(fallback.isError, undefined, fallback.content[0].text);
+    assert.match(fallback.content[0].text, /through CodeDroid/);
+    assert.ok(logged.some((line) => /over adb failed \(scrcpy-server on R5CT1 exited \(1\)\.\): through CodeDroid instead/.test(line)), logged.join("\n"));
+    // And moves to adb once scrcpy-server runs there.
+    await waitFor(() => switchHub.status()[0]?.source === "adb", "adb after all");
+
+    // Stop on the phone ends the cast, as the person there asked: no reconnecting.
+    await switchTool.handler({ action: "stop" });
+    samsungLine = "";
+    phone = fakeCodeDroid();
+    const relayed = await switchTool.handler({ device: "samsung" });
+    assert.match(relayed.content[0].text, /through CodeDroid/);
+    const stopViewer = open(/https?:\/\/\S+/.exec(relayed.content[0].text)[0]);
+    const stopSaid = [];
+    stopViewer.on("message", (data, isBinary) => isBinary || stopSaid.push(JSON.parse(data)));
+    await waitFor(() => stopSaid.length, "the hello");
+    const stopped = closed(stopViewer);
+    phone.say({ type: "ended", reason: "Stopped on the phone" });
+    await stopped;
+    assert.ok(!stopSaid.some((m) => m.type === "reconnecting"));
+    assert.deepEqual(stopSaid.at(-1), { type: "ended", reason: "Stopped on the phone" });
+    assert.equal(switchHub.status().length, 0);
+
+    // Stopped by its serial while off adb (Ctrl+C in the command that started it): it still stops.
+    samsungLine = SAMSUNG;
+    phone = fakeCodeDroid();
+    const bySerial = await switchTool.handler({ device: "R5CT1" });
+    assert.equal(bySerial.isError, undefined, bySerial.content[0].text);
+    samsungLine = "";
+    servers.get("R5CT1").close();
+    await waitFor(() => switchHub.status()[0]?.source === "phone", "through CodeDroid");
+    assert.equal((await switchTool.handler({ action: "stop", device: "R5CT1" })).content[0].text, "Stopped the screencast.");
+    assert.equal(switchHub.status().length, 0);
+  } finally {
+    samsungLine = SAMSUNG;
+    await switchHub.close();
   }
 }

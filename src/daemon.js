@@ -446,6 +446,7 @@ export async function startDaemon({
           phones,
           adb: enableAdbTool ? local?.adb : null,
           openPhone: (pairing) => (phoneTransportFactory ? phoneTransportFactory(pairing) : transportTo(pairing, (msg) => log(`[${describeHost(pairing)} screencast] ${msg}`))),
+          scanLocal: local ? () => local.scan() : null,
           log,
         })
       : screencasts;

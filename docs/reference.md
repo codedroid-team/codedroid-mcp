@@ -164,11 +164,21 @@ password fields) show black, as in `take_screenshot`. The page lives at
 `http://127.0.0.1:<port>/cast/<token>/` on the daemon: the token is random and the daemon answers
 loopback only, so nothing else on the computer or the network can watch or drive.
 
-When a stream ends (the phone unplugged, nobody watching, a stop), the page says why over the last
-frame, with a **Restart screencast** button: it starts that phone's stream again, over adb or
-through CodeDroid, whichever reaches the phone then, and moves the page onto it, with no agent in
-between. An unplugged phone needs USB or Wireless debugging back first. The page's address keeps
-opening on that message after the stream ends, so a reload or a second tab can restart it too.
+A cast belongs to the phone, not to the way it is reached, and its page keeps one address:
+
+- **The stream drops** (the cable pulled, Wireless debugging lost, scrcpy-server dying, a link to
+  CodeDroid dropping): the page says so over the last frame and the daemon reaches the phone again
+  the best way it can, for up to a minute. A paired phone that left adb goes on through CodeDroid
+  within seconds; a phone only on adb goes on when it is back.
+- **The phone comes back on adb** during a cast through CodeDroid: the cast moves to adb's video
+  once that runs, with no gap.
+- **scrcpy-server fails to start** on a paired phone: the cast starts through CodeDroid instead.
+
+Only a stop (`action: "stop"`, Ctrl+C, Stop on the phone, two minutes unwatched) or a phone gone for
+longer than the minute ends a cast. Then the page says why, with a **Restart screencast** button
+that starts the phone's stream again and moves the page onto it, with no agent in between. The
+address keeps opening on that message after the stream ends, so a reload or a second tab can
+restart it too.
 
 ## Live view: the viewer
 

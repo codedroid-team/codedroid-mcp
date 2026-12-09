@@ -13,8 +13,10 @@
  *
  *   ScrcpySource   one server on one phone: start, the packets, input, stop (cast-source.js has
  *                  what a viewer joining late needs).
- *   ScreencastHub  one source per phone, their viewers, the page and its WebSocket under
- *                  /cast/<token>/ on the daemon's HTTP server, the tool.
+ *   ScreencastHub  one cast per phone, their viewers, the page and its WebSocket under
+ *                  /cast/<token>/ on the daemon's HTTP server, the tool. A cast outlives its
+ *                  source: a lost stream is reached again (adb, else CodeDroid) under the same
+ *                  page, and a cast through CodeDroid moves to adb when the phone is back on it.
  *
  * Secure windows are black (shell cannot mirror them since Android 12), as in take_screenshot.
  */
@@ -33,6 +35,7 @@ import { describeHost, deviceKey, findHost } from "./host.js";
 import { adbRunner } from "./phone-setup.js";
 import { DEVICE_SCHEMA } from "./phones.js";
 import { RelaySource } from "./relay-cast.js";
+import { PhoneDeniedError } from "./relay-transport.js";
 import {
   CODEC_H264,
   INJECT_TEXT_MAX_BYTES,
@@ -64,6 +67,12 @@ export const DEFAULTS = {
 const LIMITS = { maxFps: [1, 60], maxSize: [480, 2160] };
 /** A cast nobody watches for this long stops: a page never opened, or closed. */
 export const IDLE_MS = 2 * 60_000;
+/**
+ * A stream lost under its viewers: how long the hub tries to reach the phone again (adb, else
+ * CodeDroid) and the waits between tries. A cast through CodeDroid looks for the phone on adb every
+ * upgradeMs, and after a failed move there waits upgradeRetryMs.
+ */
+const RECOVERY = { windowMs: 60_000, delays: [1_000, 2_000, 3_000, 5_000], upgradeMs: 3_000, upgradeRetryMs: 30_000 };
 /** Ended casts whose page can still say why and restart them; the oldest is forgotten past this. */
 const ENDED_KEPT = 20;
 /** How long start() waits for the server's first frame; the encoder takes a few seconds. */
@@ -207,7 +216,7 @@ export class ScrcpySource extends CastSource {
       child.on("exit", (code) => this._close(`scrcpy-server on ${this.serial} exited${code === null ? "" : ` (${code})`}.`));
       this._connectUntilAnswered(Date.now() + START_TIMEOUT_MS);
       const timer = setTimeout(() => this._close(`scrcpy-server on ${this.serial} sent no frame within ${START_TIMEOUT_MS / 1000} s.`), START_TIMEOUT_MS);
-      const nudge = setInterval(() => this._control && this.requestKeyFrame(), FIRST_FRAME_NUDGE_MS);
+      const nudge = setInterval(() => this.requestKeyFrame(), FIRST_FRAME_NUDGE_MS);
       try {
         await started;
       } finally {
@@ -317,9 +326,13 @@ export class ScrcpySource extends CastSource {
     }
   }
 
-  /** A viewer cannot decode until the next key frame: scrcpy-server restarts the capture, which sends one. */
+  /**
+   * A viewer cannot decode until the next key frame: scrcpy-server restarts the capture, which sends
+   * one. Only once the capture runs (its session came): a reset before that kills the server's
+   * controller (a NullPointerException in scrcpy 5.0.1) and with it the stream.
+   */
   requestKeyFrame() {
-    if (!this._closed) this._write(resetVideoMessage());
+    if (!this._closed && this._session) this._write(resetVideoMessage());
   }
 
   _write(message) {
@@ -343,6 +356,23 @@ function setting(name, value, fallback) {
   if (value === undefined || value === null || value === "") return fallback;
   if (!Number.isInteger(number) || number < min || number > max) throw new Error(`${name === "maxFps" ? "max_fps" : "max_size"} takes a whole number from ${min} to ${max}.`);
   return number;
+}
+
+/** A cast's settings for [kind] from what was asked: defaults for what was not. */
+function settingsFor(kind, { max_fps, max_size } = {}) {
+  const defaults = DEFAULTS[kind];
+  return { ...defaults, maxFps: setting("maxFps", max_fps, defaults.maxFps), maxSize: setting("maxSize", max_size, defaults.maxSize) };
+}
+
+/** The first line of [reason], ending in one full stop. */
+const sentence = (reason) => String(reason).split("\n")[0].replace(/[. ]*$/, ".");
+
+/** What the page says while a lost stream is being reached again; [leftAdb]: the phone is no longer on adb. */
+function lostMessage(cast, reason, leftAdb, relay) {
+  if (cast.kind !== "adb") return `${sentence(reason)} Reconnecting.`;
+  if (!leftAdb) return `${sentence(reason)} Starting it again.`;
+  if (relay) return "The phone left adb (unplugged, or Wireless debugging dropped). Continuing through CodeDroid.";
+  return "The phone left adb (unplugged, or Wireless debugging dropped). Connect it again and the stream continues here.";
 }
 
 function isLoopback(hostHeader) {
@@ -398,12 +428,15 @@ export function pageInput(message) {
  * @param {() => Promise<string>} [options.serverJar]  ensureScrcpyServer by default
  * @param {(pairing: object) => Promise<import("@modelcontextprotocol/sdk/shared/transport.js").Transport>} [options.openPhone]
  *   a started link of the cast's own to a paired phone (the daemon's transportTo)
+ * @param {() => Promise<unknown>} [options.scanLocal]  reads which paired phones are on adb now (LocalPhones.scan), so a
+ *   phone named by its serial is known as its pairing
  * @param {number} [options.idleMs]
  * @param {object} [options.relayTiming]  RelaySource's timings (relay-cast.js RELAY_TIMING), for tests
+ * @param {Partial<typeof RECOVERY>} [options.recovery]  for tests
  * @param {(msg: string) => void} [options.log]
  */
 export class ScreencastHub {
-  constructor({ phones, adb = adbRunner(), spawnShell, connect, serverJar, openPhone = null, idleMs = IDLE_MS, relayTiming, env = process.env, log = () => {} }) {
+  constructor({ phones, adb = adbRunner(), spawnShell, connect, serverJar, openPhone = null, scanLocal = null, idleMs = IDLE_MS, relayTiming, recovery = {}, env = process.env, log = () => {} }) {
     this._phones = phones;
     this._adb = adb;
     this._env = env;
@@ -412,12 +445,14 @@ export class ScreencastHub {
     this._connect = connect;
     this._serverJar = serverJar ?? (() => ensureScrcpyServer({ env }));
     this._openPhone = openPhone;
+    this._scanLocal = scanLocal;
     this._idleMs = idleMs;
     this._relayTiming = relayTiming;
+    this._recovery = { ...RECOVERY, ...recovery };
     this._log = log;
     /** The daemon's address, set once it listens: http://127.0.0.1:<port> */
     this.baseUrl = null;
-    /** key (an adb serial, or phone:<device id>) → cast */
+    /** key (phone:<device id> for a paired phone, else its adb serial) → cast */
     this._casts = new Map();
     /** key → the start under way */
     this._starting = new Map();
@@ -445,15 +480,26 @@ export class ScreencastHub {
   }
 
   /**
-   * The phone [selector] names, and how to reach it: {kind: "adb", key: serial, serial, model,
+   * The phone [selector] names, and how to reach it: {kind: "adb", key, serial, model,
    * pairing, label} when it is on adb (an adb serial itself, a pairing's, a pairing matched by model, or an
    * adb model), else {kind: "phone", key, pairing, label} through CodeDroid.
    */
   async targetFor(selector) {
+    try {
+      return await this._targetFor(selector);
+    } catch (e) {
+      // Not found, as opposed to found and failing to start.
+      e.lookup = true;
+      throw e;
+    }
+  }
+
+  async _targetFor(selector) {
     const wanted = String(selector ?? "").trim();
-    const attached = await this._attached();
+    const [attached] = await Promise.all([this._attached(), this._scanLocal?.().catch(() => {})]);
     const list = attached.length ? attached.map((d) => `${d.serial}${d.model ? ` (${d.model})` : ""}`).join(", ") : "none";
-    const onAdb = (device, pairing, label) => ({ kind: "adb", key: device.serial, serial: device.serial, model: device.model ?? null, pairing, label });
+    // A paired phone is one cast whichever way it is reached, so the cast can move between them.
+    const onAdb = (device, pairing, label) => ({ kind: "adb", key: pairing ? `phone:${deviceKey(pairing)}` : device.serial, serial: device.serial, model: device.model ?? null, pairing, label });
     const pairings = this._phones.sync().map((e) => e.pairing);
     const own = attached.find((d) => d.serial === wanted);
     if (own) {
@@ -492,8 +538,8 @@ export class ScreencastHub {
     if (this._closed) throw new Error("The daemon is shutting down.");
     if (!this.baseUrl) throw new Error("The daemon is not listening yet.");
     const target = await this.targetFor(device);
-    const defaults = DEFAULTS[target.kind];
-    const settings = { ...defaults, maxFps: setting("maxFps", max_fps, defaults.maxFps), maxSize: setting("maxSize", max_size, defaults.maxSize) };
+    const requested = { max_fps, max_size };
+    const settings = settingsFor(target.kind, requested);
     // A start under way for this phone: wait for it (sharing its error) rather than run a second source.
     for (let pending; (pending = this._starting.get(target.key)); ) await pending;
     const running = this._casts.get(target.key);
@@ -501,7 +547,7 @@ export class ScreencastHub {
       this._touch(running);
       return this._describe(running, true);
     }
-    const launch = this._launch(target, settings);
+    const launch = this._launch(target, settings, requested);
     this._starting.set(target.key, launch);
     try {
       return this._describe(await launch, false);
@@ -510,23 +556,10 @@ export class ScreencastHub {
     }
   }
 
-  async _launch(target, settings) {
-    let source;
-    if (target.kind === "adb") {
-      if (this._ownSpawn) this._adbBinary ??= await findAdb(this._env);
-      const jar = await this._serverJar();
-      source = new ScrcpySource({
-        serial: target.serial,
-        jar,
-        adb: this._adb,
-        spawnShell: this._spawnShell,
-        connect: this._connect,
-        ...settings,
-        mayAct: () => this._mayAct(target),
-        log: this._log,
-      });
-    } else {
-      source = new RelaySource({
+  /** A source for [target], not started. */
+  async _source(target, settings) {
+    if (target.kind === "phone") {
+      return new RelaySource({
         open: () => this._openPhone(target.pairing),
         label: target.label,
         name: target.pairing.device?.model ?? target.label,
@@ -535,40 +568,222 @@ export class ScreencastHub {
         log: this._log,
       });
     }
+    if (this._ownSpawn) this._adbBinary ??= await findAdb(this._env);
+    return new ScrcpySource({
+      serial: target.serial,
+      jar: await this._serverJar(),
+      adb: this._adb,
+      spawnShell: this._spawnShell,
+      connect: this._connect,
+      ...settings,
+      mayAct: () => this._mayAct(target),
+      log: this._log,
+    });
+  }
+
+  /** [target]'s way through CodeDroid, when it is a paired phone on adb that CodeDroid can reach too. */
+  _relayTarget(target) {
+    if (target.kind !== "adb" || !target.pairing || !this._openPhone) return null;
+    return { kind: "phone", key: target.key, pairing: target.pairing, label: target.label };
+  }
+
+  async _launch(target, settings, requested) {
     const cast = {
       token: randomBytes(16).toString("hex"),
       key: target.key,
       kind: target.kind,
       label: target.label,
-      // What restart() starts again: a paired phone by its pairing, so it may move between adb and CodeDroid.
+      pairing: target.pairing ?? null,
+      // How to reach the phone again: a paired phone by its pairing, so it moves between adb and
+      // CodeDroid; one with no pairing by its serial, or its model when it comes back under another.
       restart: {
         selector: target.pairing ? deviceKey(target.pairing) : target.serial,
-        // A phone on adb with no pairing: its serial changes when it comes back over Wireless debugging, its model does not.
         adb: target.kind === "adb" ? { serial: target.serial, model: target.model } : null,
-        maxFps: settings.maxFps,
-        maxSize: settings.maxSize,
+        requested,
       },
-      source,
-      viewers: new Set(),
+      source: null,
+      viewers: new Map(),
       idleTimer: null,
       keyFrameAskedAt: 0,
+      // Set while the stream is lost and the hub looks for another: {reason, since}.
+      recovering: null,
+      // A source starting to replace the running one (recovery, or adb back for a cast through CodeDroid).
+      pending: null,
+      pendingSource: null,
+      upgradeTimer: null,
+      upgradeAfter: 0,
+      done: false,
     };
     this._casts.set(target.key, cast);
     this._byToken.set(cast.token, cast);
-    source.onclose = (reason) => {
-      this._log(`Screencast of ${target.label} ended: ${reason}`);
-      this._forget(cast, reason);
-    };
     try {
-      await source.start();
+      let source = await this._source(target, settings);
+      this._use(cast, source);
+      try {
+        await source.start();
+      } catch (e) {
+        // scrcpy-server failing on a paired phone: CodeDroid can still send the picture.
+        const relay = !cast.done && !source.stopped && this._relayTarget(target);
+        if (!relay) throw e;
+        this._log(`Screencast of ${target.label} over adb failed (${e.message.split("\n")[0]}): through CodeDroid instead`);
+        source = await this._source(relay, settingsFor("phone", requested));
+        this._use(cast, source);
+        cast.kind = "phone";
+        await source.start().catch((relayError) => {
+          throw new Error(`${e.message}\nThrough CodeDroid: ${relayError.message}`);
+        });
+      }
     } catch (e) {
-      this._forget(cast);
+      if (!cast.done) this._end(cast);
       // Its URL was never given out: no page to restart it from.
       this._ended.delete(cast.token);
       throw e;
     }
     this._touch(cast);
+    this._watch(cast);
     return cast;
+  }
+
+  /** [source] becomes [cast]'s: its end is the cast's to handle. */
+  _use(cast, source) {
+    cast.source = source;
+    source.onclose = (reason) => {
+      // Before its first frame a source's start() fails instead, for its caller to handle.
+      if (cast.source !== source || cast.done || !source.startedAt) return;
+      // Stopped here, or by the person on the phone: the cast ends. Anything else is a lost stream.
+      if (source.stopped) return this._end(cast, reason);
+      this._recover(cast, reason);
+    };
+  }
+
+  /**
+   * The stream died under its viewers (the cable pulled, the link dropped, the server crashed): the
+   * page says so over the last frame while the hub reaches the phone again, the best way it can now,
+   * for up to RECOVER_MS. Only then does the cast end.
+   */
+  async _recover(cast, reason) {
+    if (cast.recovering || cast.done) return;
+    clearInterval(cast.upgradeTimer);
+    cast.recovering = { reason, since: Date.now(), message: null };
+    const wasAdb = cast.kind === "adb";
+    const leftAdb = wasAdb && !(await this._attached()).some((d) => d.serial === cast.source.serial);
+    cast.recovering.message = lostMessage(cast, reason, leftAdb, !!(cast.pairing && this._openPhone && !cast.pairing.local));
+    this._log(`Screencast of ${cast.label} lost: ${sentence(reason)} Reconnecting.`);
+    this._tell(cast, { type: "reconnecting", message: cast.recovering.message });
+    const deadline = Date.now() + this._recovery.windowMs;
+    let relayRefused = null;
+    let lastError = null;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, this._recovery.delays[Math.min(attempt - 1, this._recovery.delays.length - 1)]));
+      if (cast.pending) await cast.pending.catch(() => {});
+      if (cast.done || !cast.recovering) return;
+      let target = null;
+      try {
+        target = await this._reachAgain(cast);
+        if (target.kind === "phone" && relayRefused) throw relayRefused;
+        await this._replace(cast, target);
+        return;
+      } catch (e) {
+        lastError = e;
+        // A refusal from the phone (an old CodeDroid, a computer it stopped) stands: wait for adb instead.
+        if (target?.kind === "phone" && (e.refusal || e instanceof PhoneDeniedError)) relayRefused = e;
+      }
+      if (cast.done || !cast.recovering) return;
+      if (Date.now() >= deadline) break;
+    }
+    const why = relayRefused?.message ?? (wasAdb || !lastError ? `${cast.label} did not come back on this computer's adb.` : lastError.message);
+    this._end(cast, `${sentence(reason)} ${why}`);
+  }
+
+  /** Where [cast]'s phone is now: adb when it is on it, else CodeDroid; throws when it is on neither. */
+  async _reachAgain(cast) {
+    try {
+      return await this.targetFor(await this._restartSelector({ ...cast.restart, label: cast.label }));
+    } catch (e) {
+      throw new Error(`${cast.label} is not on this computer's adb. Connect it over USB or Wireless debugging.`);
+    }
+  }
+
+  /** Starts [target]'s source for [cast] and, once it has a frame, moves the viewers onto it. */
+  async _replace(cast, target) {
+    const source = await this._source(target, settingsFor(target.kind, cast.restart.requested));
+    const run = source.start();
+    cast.pending = run;
+    cast.pendingSource = source;
+    try {
+      await run;
+    } finally {
+      if (cast.pending === run) {
+        cast.pending = null;
+        cast.pendingSource = null;
+      }
+    }
+    if (cast.done) {
+      source.stop("stopped");
+      return;
+    }
+    this._swap(cast, source, target);
+  }
+
+  _swap(cast, source, target) {
+    const old = cast.source;
+    const fromKind = cast.kind;
+    this._use(cast, source);
+    cast.kind = target.kind;
+    cast.recovering = null;
+    if (target.pairing) cast.pairing = target.pairing;
+    if (target.kind === "adb") {
+      cast.restart.adb = { serial: target.serial, model: target.model };
+      if (!target.pairing) cast.restart.selector = target.serial;
+    }
+    // A phone with no pairing back under another serial: the cast follows it.
+    if (cast.key !== target.key && !this._casts.has(target.key)) {
+      if (this._casts.get(cast.key) === cast) this._casts.delete(cast.key);
+      cast.key = target.key;
+      this._casts.set(cast.key, cast);
+    }
+    for (const [ws, viewer] of cast.viewers) {
+      viewer.unsubscribe();
+      this._hello(cast, ws);
+      viewer.unsubscribe = source.subscribe(viewer.deliver);
+    }
+    source.refresh?.();
+    if (old && old !== source) {
+      old.onclose = null;
+      old.stop("replaced");
+    }
+    const how = target.kind === "adb" ? `video over adb (${target.serial})` : source.mode === "h264" ? "video through CodeDroid" : "screenshots through CodeDroid, about 3 a second";
+    this._log(`Screencast of ${cast.label} ${fromKind === target.kind ? "reconnected" : "switched"}: ${how}`);
+    this._tell(cast, { type: "notice", message: `${fromKind === target.kind ? "Reconnected" : "Switched"}: ${how}.` });
+    this._watch(cast);
+  }
+
+  /** A cast through CodeDroid of a phone that comes onto adb moves to adb's video, once that runs. */
+  _watch(cast) {
+    clearInterval(cast.upgradeTimer);
+    cast.upgradeTimer = null;
+    if (cast.kind !== "phone" || !this._adb || cast.done) return;
+    cast.upgradeTimer = setInterval(() => this._upgrade(cast), this._recovery.upgradeMs);
+    cast.upgradeTimer.unref?.();
+  }
+
+  async _upgrade(cast) {
+    if (cast.done || cast.recovering || cast.pending || cast.kind !== "phone" || Date.now() < cast.upgradeAfter) return;
+    cast.upgradeAfter = Date.now() + this._recovery.upgradeMs * 2;
+    let target;
+    try {
+      target = await this.targetFor(cast.restart.selector);
+    } catch (e) {
+      return;
+    }
+    if (target.kind !== "adb" || cast.done || cast.recovering || cast.pending) return;
+    try {
+      await this._replace(cast, target);
+    } catch (e) {
+      // Not over adb this time (scrcpy-server failed): stay through CodeDroid, and try later.
+      cast.upgradeAfter = Date.now() + this._recovery.upgradeRetryMs;
+      this._log(`Screencast of ${cast.label} stays through CodeDroid: adb failed (${e.message.split("\n")[0]})`);
+    }
   }
 
   /**
@@ -583,22 +798,22 @@ export class ScreencastHub {
       return this._describe(running, true);
     }
     const ended = this._ended.get(token);
-    if (!ended) throw Object.assign(new Error("No such screencast."), { status: 404 });
+    if (!ended) throw Object.assign(new Error("No such screencast: the daemon has restarted since. Start a new one with the screencast tool or npx -y @codedroid/mcp screencast."), { status: 404 });
     const next = ended.nextToken && this._byToken.get(ended.nextToken);
     if (next) {
       this._touch(next);
       return this._describe(next, true);
     }
-    const cast = await this.start({ device: await this._restartSelector(ended), max_fps: ended.maxFps, max_size: ended.maxSize }).catch(async (e) => {
+    const cast = await this.start({ device: await this._restartSelector(ended), ...ended.requested }).catch(async (e) => {
       // A phone that was on adb and is not now: say so, not why another way to reach it failed.
-      if (ended.adb && !(await this._attached()).some((d) => d.serial === ended.adb.serial)) throw this._unplugged(ended);
+      if (ended.adb && !(await this._attached()).some((d) => d.serial === ended.adb.serial)) throw this._unplugged(ended, e);
       throw e;
     });
     ended.nextToken = /\/cast\/([0-9a-f]{32})\//.exec(cast.url)[1];
     return cast;
   }
 
-  /** How to name an ended cast's phone to start() now: a phone with no pairing by its serial, or by its model under a new one. */
+  /** How to name a cast's phone to targetFor() now: a phone with no pairing by its serial, or by its model under a new one. */
   async _restartSelector(ended) {
     if (!ended.adb || ended.selector !== ended.adb.serial) return ended.selector;
     const attached = await this._attached();
@@ -608,8 +823,10 @@ export class ScreencastHub {
     throw this._unplugged(ended);
   }
 
-  _unplugged(ended) {
-    return new Error(`${ended.label} (${ended.adb.serial}) is not on this computer's adb. Connect it over USB or Wireless debugging, then try again.`);
+  /** [cause]: why CodeDroid could not reach it either, when it was asked. */
+  _unplugged(ended, cause = null) {
+    const through = cause && !cause.lookup ? ` Through CodeDroid: ${cause.message}` : "";
+    return new Error(`${ended.label} (${ended.adb.serial}) is not on this computer's adb. Connect it over USB or Wireless debugging, then try again.${through}`);
   }
 
   /**
@@ -650,7 +867,8 @@ export class ScreencastHub {
       url: `${this.baseUrl}/cast/${cast.token}/`,
       source: cast.kind,
       mode: source.mode,
-      ...(cast.kind === "adb" ? { serial: cast.key } : { video: source.video }),
+      ...(cast.kind === "adb" ? { serial: source.serial } : { video: source.video }),
+      ...(cast.recovering ? { state: "reconnecting" } : {}),
       label: cast.label,
       name: source.name,
       width: source.width,
@@ -674,26 +892,35 @@ export class ScreencastHub {
     let casts;
     if (device === undefined || device === null || device === "") casts = [...this._casts.values()];
     else {
+      const wanted = String(device).trim();
       let key;
       try {
         key = (await this.targetFor(device)).key;
       } catch (e) {
-        key = String(device).trim();
+        key = wanted;
       }
-      casts = [this._casts.get(key)].filter(Boolean);
+      // A phone off adb now, named by its serial: the cast still knows it.
+      casts = [this._casts.get(key) ?? [...this._casts.values()].find((c) => c.restart.adb?.serial === wanted || c.restart.selector === wanted)].filter(Boolean);
     }
-    for (const cast of casts) cast.source.stop("stopped");
+    for (const cast of casts) this._end(cast, "stopped");
     return casts.length;
   }
 
-  /** [reason]: why it ended, for the page to say before its socket closes. */
-  _forget(cast, reason) {
+  /** The cast ends: its source and any starting one stop; [reason]: why, for the page to say before its socket closes. */
+  _end(cast, reason) {
+    if (cast.done) return;
+    cast.done = true;
     clearTimeout(cast.idleTimer);
+    clearInterval(cast.upgradeTimer);
+    cast.recovering = null;
+    if (reason) this._log(`Screencast of ${cast.label} ended: ${reason}`);
+    cast.source?.stop(reason ?? "stopped");
+    cast.pendingSource?.stop("stopped");
     if (this._casts.get(cast.key) === cast) this._casts.delete(cast.key);
     this._byToken.delete(cast.token);
     this._ended.set(cast.token, { ...cast.restart, label: cast.label, reason: String(reason ?? "The stream ended."), nextToken: null });
     if (this._ended.size > ENDED_KEPT) this._ended.delete(this._ended.keys().next().value);
-    for (const ws of cast.viewers) {
+    for (const ws of cast.viewers.keys()) {
       if (reason && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: "ended", reason: String(reason) }));
       ws.close(1001, "the screencast ended");
     }
@@ -706,7 +933,7 @@ export class ScreencastHub {
     cast.idleTimer = null;
     if (cast.viewers.size) return;
     cast.idleTimer = setTimeout(() => {
-      if (!cast.viewers.size) cast.source.stop(`nobody watched for ${Math.round(this._idleMs / 1000)} s`);
+      if (!cast.viewers.size) this._end(cast, `nobody watched for ${Math.round(this._idleMs / 1000)} s`);
     }, this._idleMs);
     cast.idleTimer.unref?.();
   }
@@ -780,10 +1007,10 @@ export class ScreencastHub {
     return true;
   }
 
-  _attach(cast, ws) {
+  /** What a viewer is told of the cast's source, when it joins and when the source changes. */
+  _hello(cast, ws) {
     const { source } = cast;
-    cast.viewers.add(ws);
-    this._touch(cast);
+    if (ws.readyState !== ws.OPEN) return;
     ws.send(
       JSON.stringify({
         type: "hello",
@@ -798,6 +1025,17 @@ export class ScreencastHub {
         bridge: VERSION,
       }),
     );
+  }
+
+  /** [message] to every viewer of [cast]. */
+  _tell(cast, message) {
+    const text = JSON.stringify(message);
+    for (const ws of cast.viewers.keys()) if (ws.readyState === ws.OPEN) ws.send(text);
+  }
+
+  _attach(cast, ws) {
+    this._touch(cast);
+    this._hello(cast, ws);
     let waitingForKey = false;
     const deliver = (packet, event) => {
       if (ws.readyState !== ws.OPEN) return;
@@ -812,8 +1050,10 @@ export class ScreencastHub {
       waitingForKey = false;
       ws.send(packet, { binary: true });
     };
-    const unsubscribe = source.subscribe(deliver);
-    source.refresh?.();
+    // The last picture even while the stream is lost: the page shows it under what it says.
+    cast.viewers.set(ws, { deliver, unsubscribe: cast.source.subscribe(deliver) });
+    if (cast.recovering) ws.send(JSON.stringify({ type: "reconnecting", message: cast.recovering.message ?? sentence(cast.recovering.reason) }));
+    else cast.source.refresh?.();
     ws.on("message", (data, isBinary) => {
       if (isBinary) return;
       let event;
@@ -826,17 +1066,18 @@ export class ScreencastHub {
       // A page that cannot decode (its decoder failed, a key frame lost) starts over from what the
       // source keeps, as a new viewer does; only with nothing kept is the phone asked.
       if (event.type === "sync") {
-        if (!source.replay(deliver)) this._askKeyFrame(cast);
+        if (!cast.source.replay(deliver)) this._askKeyFrame(cast);
         return;
       }
-      source.input?.(event).then(
+      if (cast.recovering) return;
+      cast.source.input?.(event).then(
         (notice) => notice && ws.readyState === ws.OPEN && ws.send(JSON.stringify({ type: "notice", message: notice })),
         () => {},
       );
     });
     ws.on("error", () => {});
     ws.on("close", () => {
-      unsubscribe();
+      cast.viewers.get(ws)?.unsubscribe();
       cast.viewers.delete(ws);
       if (this._casts.get(cast.key) === cast) this._touch(cast);
     });
@@ -852,7 +1093,7 @@ export class ScreencastHub {
 
   async close() {
     this._closed = true;
-    for (const cast of [...this._casts.values()]) cast.source.stop("the daemon is shutting down");
+    for (const cast of [...this._casts.values()]) this._end(cast, "the daemon is shutting down");
     await new Promise((resolve) => this._wss.close(resolve));
   }
 }
@@ -887,6 +1128,12 @@ function page(cast, endedReason = null) {
   #restart:disabled { opacity: .55; cursor: default; }
   #restart-error { color: #ff9a9a; margin-top: 14px; min-height: 1.2em; overflow-wrap: anywhere; }
   #restart-error:empty { display: none; }
+  #reconnecting { position: fixed; inset: 0; background: rgba(8, 8, 8, .55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #reconnecting[hidden] { display: none; }
+  #reconnecting .card { background: #1c1c1e; border: 1px solid #3a3a3d; border-radius: 12px; padding: 22px 28px; max-width: 420px; text-align: center; }
+  #reconnecting h1 { font-size: 18px; margin: 0 0 8px; color: #fff; }
+  #reconnecting-message { color: #ddd; line-height: 1.5; overflow-wrap: anywhere; }
+  #reconnecting-hint { color: #999; margin: 10px 0 0; }
 </style>
 <div id="bar">
   <button data-key="back" title="Back">Back</button>
@@ -898,6 +1145,13 @@ function page(cast, endedReason = null) {
 <canvas id="screen" width="2" height="2" tabindex="0"></canvas>
 <div id="status">Connecting</div>
 <div id="notice"></div>
+<div id="reconnecting" hidden role="status">
+  <div class="card">
+    <h1>Reconnecting</h1>
+    <div id="reconnecting-message"></div>
+    <p id="reconnecting-hint">The stream continues here by itself.</p>
+  </div>
+</div>
 <div id="ended" hidden role="alert">
   <div class="card">
     <h1>Screencast ended</h1>
@@ -917,6 +1171,12 @@ function page(cast, endedReason = null) {
   const endedReason = document.getElementById("ended-reason");
   const restartButton = document.getElementById("restart");
   const restartError = document.getElementById("restart-error");
+  const reconnectBox = document.getElementById("reconnecting");
+  const reconnectMessage = document.getElementById("reconnecting-message");
+  // Input waits while the page shows no live stream.
+  const blocked = () => !endedBox.hidden || !reconnectBox.hidden;
+  // Tries left to reopen a WebSocket that closed with no word from the daemon.
+  let socketRetries = 5;
   const context = canvas.getContext("2d");
   const label = ${scriptValue(cast.label)};
   const initialEnded = ${scriptValue(endedReason)};
@@ -947,8 +1207,17 @@ function page(cast, endedReason = null) {
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => { notice.textContent = ""; }, 6000);
   };
+  function showReconnecting(message) {
+    live = false;
+    reconnectMessage.textContent = message;
+    reconnectBox.hidden = false;
+    endedBox.hidden = true;
+    document.title = "Reconnecting: " + label;
+    say("Reconnecting: " + message);
+  }
   function showEnded(reason) {
     live = false;
+    reconnectBox.hidden = true;
     const why = (reason || "The stream ended").replace(/[. ]+$/, "") + ".";
     endedReason.textContent = why.charAt(0).toUpperCase() + why.slice(1);
     restartError.textContent = "";
@@ -1114,18 +1383,28 @@ function page(cast, endedReason = null) {
         document.title = "CodeDroid screencast: " + (message.label || message.name || "");
         live = true;
         endedBox.hidden = true;
+        reconnectBox.hidden = true;
+        socketRetries = 5;
+        showVideoButton();
         say("Live: " + (message.label || message.name));
         if (source === "phone" && message.video === "needs_consent") tell("Screenshots, about 3 a second. For video, press Video and tap Start on the phone, or set the phone up once over USB (npx -y @codedroid/mcp setup).");
       } else if (message.type === "ended") {
         ended = message.reason;
         live = false;
-      } else if (message.type === "mode") setMode(message.mode);
+      } else if (message.type === "reconnecting") showReconnecting(message.message); else if (message.type === "mode") setMode(message.mode);
       else if (message.type === "notice") tell(message.message);
     };
-    ws.onclose = (event) => showEnded(ended || (event.reason ? "The stream ended: " + event.reason : null));
+    ws.onclose = (event) => {
+      if (ended) return showEnded(ended);
+      // No word from the daemon (it restarted, the computer slept): reopen while the cast may still be there.
+      if (socketRetries-- > 0) {
+        showReconnecting("Lost the connection to the daemon on this computer.");
+        return void setTimeout(connect, 1000 * (5 - socketRetries));
+      }
+      showEnded("Lost the connection to the daemon on this computer.");
+    };
     ws.onerror = () => {
       live = false;
-      say("Could not reach the daemon.");
     };
   }
 
@@ -1139,7 +1418,7 @@ function page(cast, endedReason = null) {
   let lastMove = 0;
   let pendingMove = null;
   canvas.addEventListener("pointerdown", (event) => {
-    if (!controlBox.checked || event.button !== 0) return;
+    if (!controlBox.checked || event.button !== 0 || blocked()) return;
     canvas.focus();
     canvas.setPointerCapture(event.pointerId);
     pointer = event.pointerId;
@@ -1167,7 +1446,7 @@ function page(cast, endedReason = null) {
   canvas.addEventListener("lostpointercapture", lift("cancel"));
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   canvas.addEventListener("wheel", (event) => {
-    if (!controlBox.checked) return;
+    if (!controlBox.checked || blocked()) return;
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
@@ -1181,7 +1460,7 @@ function page(cast, endedReason = null) {
     typed = "";
   };
   document.addEventListener("keydown", (event) => {
-    if (!controlBox.checked || event.target === controlBox || !endedBox.hidden) return;
+    if (!controlBox.checked || event.target === controlBox || blocked()) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Backspace" || event.key === "Enter") {
       flushText();
@@ -1194,7 +1473,7 @@ function page(cast, endedReason = null) {
     event.preventDefault();
   });
   document.addEventListener("paste", (event) => {
-    if (!controlBox.checked || !endedBox.hidden) return;
+    if (!controlBox.checked || blocked()) return;
     const pasted = event.clipboardData.getData("text");
     if (!pasted) return;
     flushText();
@@ -1202,7 +1481,7 @@ function page(cast, endedReason = null) {
     event.preventDefault();
   });
   for (const button of document.querySelectorAll("button[data-key]")) {
-    button.addEventListener("click", () => { flushText(); send({ type: "key", key: button.dataset.key }); });
+    button.addEventListener("click", () => { if (blocked()) return; flushText(); send({ type: "key", key: button.dataset.key }); });
   }
   videoButton.addEventListener("click", () => send({ type: "video" }));
 
@@ -1233,7 +1512,7 @@ Stream the phone's screen live to a page on this computer, where the person can 
 
 action: start (default) begins a cast, or returns the running one's URL; stop ends it; status says what runs, with viewers and frames. device names the phone as other tools do, or by its adb serial. max_fps (${LIMITS.maxFps.join("-")}) and max_size (longest edge in px, ${LIMITS.maxSize.join("-")}) apply to a new cast.
 
-A phone on this computer's adb (USB debugging, Wireless debugging, an emulator) streams hardware H.264 at up to ${DEFAULTS.adb.maxFps} fps (scrcpy-server ${SCRCPY_VERSION}, Apache-2.0, downloaded once). Any other paired phone streams through CodeDroid: video at up to ${DEFAULTS.phone.maxFps} fps when the phone may capture its screen without asking (set up once over USB), else screenshots at about 3 fps; the page's Video button asks on the phone. Secure windows (banking apps) show black. A cast nobody watches for ${IDLE_MS / 60_000} minutes stops by itself. It is a view for people: keep reading the screen with get_screen.
+A phone on this computer's adb (USB debugging, Wireless debugging, an emulator) streams hardware H.264 at up to ${DEFAULTS.adb.maxFps} fps (scrcpy-server ${SCRCPY_VERSION}, Apache-2.0, downloaded once). Any other paired phone streams through CodeDroid: video at up to ${DEFAULTS.phone.maxFps} fps when the phone may capture its screen without asking (set up once over USB), else screenshots at about 3 fps; the page's Video button asks on the phone. The page keeps going when the phone leaves adb or comes back (through CodeDroid while it is off adb), so one URL lasts the whole session. Secure windows (banking apps) show black. A cast nobody watches for ${IDLE_MS / 60_000} minutes stops by itself. It is a view for people: keep reading the screen with get_screen.
 `.trim();
 
 /** How a running cast delivers its picture, in words. */
