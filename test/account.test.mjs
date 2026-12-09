@@ -5,15 +5,18 @@
  * Run: node test/account.test.mjs
  */
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { accessToken, emailOf, fetchDevices, login, LoginLapsedError, logout, mintSignInCode, openBrowser } from "../src/account.js";
 import { startDaemon } from "../src/daemon.js";
 import { hostFilePath, readAccount, readHosts, readPairings, saveAccount, saveHosts, unpair } from "../src/host.js";
 
 const ALICE = "alice@example.com";
+const CLI = fileURLToPath(new URL("../src/index.js", import.meta.url));
 
 /** An access token as the server mints it: a JWT whose payload names the account; nothing checks the signature here. */
 function accessTokenFor(email, n = 1) {
@@ -65,6 +68,15 @@ async function fakeServer({ approveAfter = 2, slowDownAt = null, refreshAnswers 
     if (req.url === "/v1/mcp/devices") {
       if (req.headers.authorization !== `Bearer ${state.expectAccess ?? accessTokenFor(ALICE)}`) return json(401, { detail: "Sign in again" });
       return json(200, { account: ALICE, devices: state.devices });
+    }
+    if (req.method === "DELETE" && req.url.startsWith("/v1/mcp/devices/")) {
+      const found = state.devices.find((d) => req.url.endsWith(`/${d.id}`));
+      if (!found || found.linked) {
+        return json(found ? 409 : 404, { detail: "no" });
+      }
+      state.devices = state.devices.filter((d) => d !== found);
+      res.writeHead(204);
+      return res.end();
     }
     if (req.url === "/v1/auth/signin-codes") {
       if (!req.headers.authorization?.startsWith("Bearer ")) return json(401, { detail: "Sign in again" });
@@ -199,6 +211,30 @@ try {
     await new Promise((resolve) => old.listen(0, "127.0.0.1", resolve));
     await assert.rejects(login({ server: `http://127.0.0.1:${old.address().port}`, home, log: () => {}, sleep: noSleep, open: false }), /has no account login yet; pair with a code/);
     await new Promise((resolve) => old.close(resolve));
+  }
+
+  // ── unpair removes a phone gone from the account, and any pairing with it ──
+  {
+    const server = await fakeServer();
+    server.devices = [{ id: "dev-1", model: "Pixel 9", linked: true }, { id: "dev-2", model: "moto g", linked: false }];
+    const home = newHome();
+    saveHosts([{ server: server.url, host_id: "h-2", token: "t-2", device: { id: "dev-2", model: "moto g" } }], { home });
+    const signedIn = { access_token: accessTokenFor(ALICE), expires_at: Date.now() + 3_600_000 };
+    saveAccount({ server: server.url, email: ALICE, refresh_token: server.liveRefresh, ...signedIn, devices: [] }, { home });
+    const env = { ...process.env, HOME: home, USERPROFILE: home };
+    const unpairCli = (phone) =>
+      new Promise((resolve) =>
+        execFile(process.execPath, [CLI, "--port=1", "unpair", phone], { env }, (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr })),
+      );
+    const online = await unpairCli("dev-1");
+    assert.notEqual(online.code, 0);
+    assert.match(online.stderr, /It is online, so it was not removed/);
+    const removed = await unpairCli("moto");
+    assert.equal(removed.code, 0, removed.stderr);
+    assert.match(removed.stdout, /Removed moto g \(dev-2\) from your account's phones/);
+    assert.deepEqual(readAccount({ home, env: {} }).devices.map((d) => d.id), ["dev-1"]);
+    assert.deepEqual(readPairings({ home }), []);
+    await server.close();
   }
 
   // ── unpair keeps the pairings readHosts hides behind the account ──

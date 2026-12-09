@@ -13,7 +13,7 @@
  */
 import { spawn } from "child_process";
 import os from "os";
-import { DEFAULT_SERVER, normalizeServer, readAccount, saveAccount } from "./host.js";
+import { DEFAULT_SERVER, deviceKey, normalizeServer, readAccount, readPairings, saveAccount, saveHosts } from "./host.js";
 
 export const CLIENT_ID = "codedroid-mcp";
 const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -224,13 +224,13 @@ async function refresh(account, { fetch, home, now, save }, retried = false) {
   throw new Error(`The CodeDroid server at ${base} could not renew the sign-in (HTTP ${polled.status}${detail}).`);
 }
 
-/** A GET with the account's access token; {status, body}. */
-async function get(account, path, { fetch, home, now, save, timeout = 15_000 }) {
+/** A request with the account's access token; {status, body}. */
+async function send(account, path, { method = "GET", fetch, home, now, save, timeout = 15_000 }) {
   const token = await accessToken(account, { fetch, home, now, save });
   let res;
   try {
     res = await fetch(`${account.server}${path}`, {
-      method: "GET",
+      method,
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       signal: AbortSignal.timeout(timeout),
     });
@@ -245,7 +245,7 @@ async function get(account, path, { fetch, home, now, save, timeout = 15_000 }) 
  * (unless [save] is false or the account came from the environment).
  */
 export async function fetchDevices(account, { fetch = globalThis.fetch, home = os.homedir(), now = Date.now, save = true } = {}) {
-  const { status, body } = await get(account, "/v1/mcp/devices", { fetch, home, now, save });
+  const { status, body } = await send(account, "/v1/mcp/devices", { fetch, home, now, save });
   if (status === 401) {
     throw new LoginLapsedError(`This computer's CodeDroid sign-in is no longer valid. ${LOGIN_AGAIN}`);
   }
@@ -260,6 +260,25 @@ export async function fetchDevices(account, { fetch = globalThis.fetch, home = o
   if (body.account && !account.email) account.email = body.account;
   if (save && !account.fromEnv) saveAccount(account, { home });
   return devices;
+}
+
+/**
+ * Takes a phone that is gone (uninstalled, wiped, given away) off the account's list, and drops
+ * any pairing with it here. It is listed again if CodeDroid on it comes back.
+ */
+export async function removeDevice(account, id, { fetch = globalThis.fetch, home = os.homedir(), now = Date.now } = {}) {
+  const { status } = await send(account, `/v1/mcp/devices/${encodeURIComponent(id)}`, { method: "DELETE", fetch, home, now });
+  if (status === 401) throw new LoginLapsedError(`This computer's CodeDroid sign-in is no longer valid. ${LOGIN_AGAIN}`);
+  if (status === 409) {
+    throw new Error("It is online, so it was not removed. Sign CodeDroid out on it or uninstall it, then run unpair again.");
+  }
+  if (status === 404) {
+    throw new Error(`The CodeDroid server at ${account.server} did not remove it: it is already gone, or the server cannot remove phones yet.`);
+  }
+  if (status !== 204) throw new Error(`The CodeDroid server at ${account.server} could not remove the phone (HTTP ${status}).`);
+  account.devices = account.devices.filter((d) => d.id !== id);
+  if (!account.fromEnv) saveAccount(account, { home });
+  saveHosts(readPairings({ home }).filter((h) => deviceKey(h) !== id), { home });
 }
 
 /**

@@ -176,7 +176,7 @@ The plugins install these agent skills alongside the server.
 | --- | --- |
 | `npx -y @codedroid/mcp setup` | Add CodeDroid to your clients, sign in, and set up phones on adb. |
 | `npx -y @codedroid/mcp login` / `logout` | Sign this computer in or out of your CodeDroid account. |
-| `npx -y @codedroid/mcp pair <code>` / `unpair <phone>` | Pair or remove a phone signed in with another account. |
+| `npx -y @codedroid/mcp pair <code>` / `unpair <phone>` | Pair a phone signed in with another account; `unpair` removes it, or a phone gone from your account. |
 | `npx -y @codedroid/mcp connect` / `stop` | Start or stop the local daemon. |
 | `npx -y @codedroid/mcp status` | Show the phones and their links. |
 | `npx -y @codedroid/mcp doctor` | Check Node, adb, sign-in, the daemon, each phone and each client, with fixes. |
