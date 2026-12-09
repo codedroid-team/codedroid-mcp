@@ -7,6 +7,10 @@ Give your coding agent a real Android phone. It reads the screen, taps, types, i
 and tests your app end to end. Works with Claude Code, Codex, Cursor, VS Code, Antigravity and any
 MCP client. The phone doesn't need to be on your network or plugged in.
 
+[Tools](docs/reference.md#tools) · [Skills](docs/reference.md#skills) · [CLI](docs/reference.md#cli-reference) ·
+[Configuration](docs/reference.md#mcp-configuration) · [Troubleshooting](docs/reference.md#troubleshooting) ·
+[Architecture](docs/reference.md#architecture) · [Privacy](https://www.codedroid.com/privacy)
+
 ## Get started
 
 ```bash
@@ -21,8 +25,18 @@ Then restart your coding agent and ask it to read the screen on your phone.
 - Tap **Allow** on the phone the first time your computer connects.
 - Needs Node.js 20+. [adb](https://developer.android.com/tools/releases/platform-tools) is optional,
   for USB setup, logcat and instrumentation tests.
+- Something off? `npx -y @codedroid/mcp doctor` says what to fix.
 
-### Other ways to install
+Things to ask once it's connected:
+
+> Open Settings on my phone and turn on dark mode.
+>
+> Install the debug build, sign in with the test account and screenshot the home screen.
+>
+> Test the checkout flow end to end and report with a screenshot per case.
+
+<details>
+<summary>Other ways to install</summary>
 
 | Client | Install |
 | --- | --- |
@@ -34,92 +48,31 @@ Then restart your coding agent and ask it to read the screen on your phone.
 | Anything else | `{ "command": "npx", "args": ["-y", "@codedroid/mcp@latest"] }` |
 | Hosted, no install | `https://orchestrator.codedroid.com/mcp` (Streamable HTTP + OAuth). Phone tools only. |
 
-Then sign in with `npx -y @codedroid/mcp login`. More: [setup command](docs/reference.md#setup-command),
-[MCP configuration](docs/reference.md#mcp-configuration).
+Then sign in with `npx -y @codedroid/mcp login`. Details: [MCP configuration](docs/reference.md#mcp-configuration).
 
-## Tools
+</details>
 
-| Tool | What it does |
+## What your agent can do
+
+| | Tools |
 | --- | --- |
-| `get_screen` | Current app and screen as numbered elements, optionally with a screenshot. |
-| `take_screenshot` | JPEG screenshot. |
-| `tap`, `long_press` | Act on an element by node, text, resource id or content description, or at coordinates. |
-| `type_text` | Type into the focused field. |
-| `swipe`, `scroll_until` | Swipe, or scroll until some text is on screen. |
-| `press_key` | Back, Home, Enter, Recents. |
-| `alert`, `dismiss_keyboard` | Handle a dialog, hide the keyboard. |
-| `wait_for` | Wait for text to appear or disappear, or for an app to open. |
-| `notifications`, `clipboard` | Read the notification shade; read or set the clipboard. |
-| `open_app`, `list_apps`, `open_url` | Launch an app, list installed apps, open a URL or deep link. |
-| `run_task`, `get_task`, `answer_task`, `cancel_task` | Hand a multi-step goal to CodeDroid's on-device agent. |
-| `codedroid_devices`, `device_info` | List phones and their status; model, Android version, lock state. |
-| `claim_device`, `release_device` | Hold a phone for one job so other agents leave it alone. |
-| `batch` \* | Run up to 20 screen actions in one round trip. |
-| `install_apk` \* | Install an APK from this computer. |
-| `adb` \* | Run adb: logcat, dumpsys, instrumentation. |
-| `record_start`, `record_stop`, `run_flow` \* | Record actions as a [Maestro](https://docs.maestro.dev) flow and replay it with no model. |
-| `screencast` \* | Watch and drive the phone live in a browser. |
-| `codedroid_status`, `codedroid_setup_phone` \* | Diagnose connections; set up a phone over adb. |
+| **See and act** on the screen: numbered elements, screenshots, taps, typing, swipes, keys, dialogs, notifications | `get_screen`, `take_screenshot`, `tap`, `type_text`, `swipe`, `scroll_until`, `press_key`, `wait_for`, `alert`, `open_app`, `open_url`, `batch`… |
+| **Hand off a goal** to CodeDroid's on-device agent and get the result back | `run_task`, `get_task`, `answer_task` |
+| **Install and debug your build**: APKs, logcat, dumpsys, instrumentation tests | `install_apk`, `adb` |
+| **Record once, replay with no model**, in CI too, as a [Maestro](https://docs.maestro.dev) flow | `record_start`, `record_stop`, `run_flow` |
+| **Watch and drive the phone live** in your browser | `screencast` |
+| **Share phones** between agents: list them, hold one for a job | `codedroid_devices`, `claim_device`, `release_device` |
 
-\* Local install only, not on the hosted server. Parameters: [tool reference](docs/reference.md#tools).
-
-## Skills
-
-The Claude Code, Codex and Antigravity plugins also install skills:
-
-- `codedroid-phone`: drive the phone one checked step at a time.
-- `test-on-device`: build, install and verify an app change on the phone.
-- `app-e2e`: test an app end to end. Writes user journeys and test cases into `e2e/`, runs them, and
-  reports with a screenshot per case. Related: `app-e2e-rerun`, `app-e2e-bug`, `app-e2e-maintain`,
-  `app-e2e-verify`.
-
-## CLI
-
-```bash
-# Add to clients, sign in, connect phones
-npx -y @codedroid/mcp setup
-
-# Find and explain what's broken
-npx -y @codedroid/mcp doctor
-
-# List phones and how they're connected
-npx -y @codedroid/mcp status
-
-# Call any tool from a script
-npx -y @codedroid/mcp call tap '{"text": "Sign in"}'
-
-# Replay a Maestro flow, e.g. in CI
-npx -y @codedroid/mcp flow run flow.yaml
-
-# Live view of the phone in your browser
-npx -y @codedroid/mcp screencast
-```
-
-All commands: [CLI reference](docs/reference.md#cli-reference). Environment variables:
-[reference](docs/reference.md#environment-variables).
-
-## How it works
-
-```text
-MCP client → local daemon → CodeDroid relay → CodeDroid app
-                 └── adb forward ───────────→ CodeDroid app (phone on USB or emulator)
-```
-
-The daemon and the phone both connect out to the relay, so neither needs an open port. A phone on
-this computer's adb is reached directly and its traffic never leaves the computer. Clients launch
-`@codedroid/mcp@latest`, so updates arrive on the next restart. More:
-[architecture](docs/reference.md#architecture).
+Every tool and parameter: [tool reference](docs/reference.md#tools). The Claude Code, Codex and
+Antigravity plugins also add [skills](docs/reference.md#skills) that drive the phone step by step,
+verify an app change on the phone, and test an app end to end.
 
 ## Privacy
 
-- Screen contents, screenshots and typed text pass through `orchestrator.codedroid.com` over TLS
-  unless the phone is on local adb.
-- `run_task` runs on CodeDroid's servers with OpenAI as the model provider.
-- No analytics. Your account keeps usage records (tool, success, duration), never arguments or
-  screen contents.
-- The phone asks you to **Allow** each computer and can revoke it in **Settings > Computers**.
-
-Full details: [privacy policy](https://www.codedroid.com/privacy).
+Screen contents and typed text pass through `orchestrator.codedroid.com` over TLS, unless the phone
+is on your computer's adb, in which case nothing leaves it. `run_task` runs on CodeDroid's servers
+with OpenAI as the model provider. No analytics. The phone asks you to **Allow** each computer and
+can revoke it in **Settings > Computers**. Full details: [privacy policy](https://www.codedroid.com/privacy).
 
 ## License
 
