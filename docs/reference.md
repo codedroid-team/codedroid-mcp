@@ -54,6 +54,24 @@ Screen interaction tools return an `after` observation with the current app, key
 screen changes, and visible elements. Phone tool errors include an error code, message, and
 hint for recovery.
 
+## Skills
+
+The Claude Code, Codex and Antigravity plugins install these skills beside the tools. A standalone
+server gets them with `npx -y @codedroid/mcp skill install` (see [MCP configuration](#mcp-configuration)).
+
+| Skill | What it does |
+| --- | --- |
+| `codedroid-phone` | Drive the phone one checked step at a time: read the screen, act, confirm what changed. |
+| `test-on-device` | Build, install and open an app change, drive the changed screens, check logcat, run instrumentation tests, report. |
+| `app-e2e` | Test an app end to end: explore it, write a test PRD, critical user journeys and test cases into `e2e/`, run them on the phone and report with a screenshot per case. Its steps are skills of their own: `app-e2e-explore`, `app-e2e-prd`, `app-e2e-cujs`, `app-e2e-testcases`, `app-e2e-verify`, `app-e2e-run`. |
+| `app-e2e-rerun` | Run some existing cases: by id, journey, feature, priority, the ones that failed last time, or the same cases on two builds. |
+| `app-e2e-bug` | Turn a reported bug into a case that fails on the current build and stays as a regression test. |
+| `app-e2e-maintain` | Update cases and journeys after the app changes, and list what nothing tests. |
+| `large-screen-smoke` | Check an app's large-screen readiness from its manifest and source. |
+
+The CLI checks what these skills write: see the [quality report](#quality-report-for-an-apps-e2e-folder)
+for an app's e2e folder.
+
 ## Flows: record and replay
 
 A flow is a file in [Maestro's](https://docs.maestro.dev) YAML format holding the steps of a
