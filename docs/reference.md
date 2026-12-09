@@ -729,9 +729,11 @@ needs fixing. `flow run` replays a [flow](#flows-record-and-replay); `viewer` op
 Every phone signed in to CodeDroid with your account is there once you `login`. Phones plugged in to
 this computer are set up together, from nothing, by one `setup` ([setup command](#setup-command)).
 A phone signed in with another account is paired when `setup` sets it up over adb (or with `pair` and a code from an older CodeDroid). Pairing another phone keeps the earlier ones. Pairing the same phone again
-replaces its old pairing. Reinstalling CodeDroid or clearing its data gives the phone a new id, so
-its old pairing stays until you `unpair` it; a phone on the account is reached by its new id by
-itself. The running daemon picks up `login`, `pair` and `unpair` on its next request, so clients
+replaces its old pairing. Reinstalling CodeDroid or clearing its data gives the phone a new id: on
+your account the new install replaces the old one in the list, and an old pairing stays until you
+`unpair` it. `unpair` also takes any offline phone off your account's list (sold, wiped, or left
+over from an app too old to be recognised after a reinstall); it is listed again if it comes back.
+The running daemon picks up `login`, `pair` and `unpair` on its next request, so clients
 stay connected.
 
 A phone on this computer's adb with CodeDroid on it is there too, with nothing to sign in or pair
@@ -821,7 +823,7 @@ phones, or call `codedroid_status` from your agent to diagnose a connection prob
 | `setup` waits for sign-in | On the phone, tap send in CodeDroid and sign in with Google. |
 | `setup` says the phone blocked installing over USB | Turn on **Install via USB** in Developer options (some Xiaomi and Oppo phones), then run it again. |
 | Phone is not connected | Open CodeDroid, check its internet connection and sign-in, and enable **Allow computers to connect**. |
-| A phone is listed twice, and one never connects | CodeDroid was reinstalled, so that pairing is old. Run `npx -y @codedroid/mcp unpair <id>` with the id from `status`. |
+| A phone is listed twice, and one never connects | CodeDroid was reinstalled, so that entry is old. Run `npx -y @codedroid/mcp unpair <id>` with the id from `status`. |
 | Connection is awaiting approval | Tap **Allow** on the phone. |
 | Connection was denied | Wait one minute, run `npx -y @codedroid/mcp connect`, then tap **Allow**. |
 | Connection was stopped on the phone | Wait one minute before reconnecting. |

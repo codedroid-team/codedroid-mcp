@@ -234,8 +234,7 @@ export function unpair(selector, { home = os.homedir() } = {}) {
   const removed = findHost(readHosts({ home }), selector);
   if (removed.account) {
     throw new Error(
-      `${describeHost(removed)} is reached through your account, not a pairing. To stop reaching it, sign CodeDroid ` +
-        "out on the phone, remove this computer in CodeDroid > Settings > Computers there, or run npx -y @codedroid/mcp logout.",
+      `${describeHost(removed)} is reached through your account, not a pairing: account.js removeDevice removes it.`,
     );
   }
   // Every saved pairing, not readHosts': that list hides pairings with phones also on the account.

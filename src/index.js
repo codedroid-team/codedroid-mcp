@@ -16,7 +16,7 @@
  *   codedroid-mcp logout           sign out
  *   codedroid-mcp pair <code>      pair with the phone showing <code> too, then connect to it
  *   codedroid-mcp connect [phone]  connect to the phones now (and get it allowed there), then exit
- *   codedroid-mcp unpair <phone>   forget one paired phone
+ *   codedroid-mcp unpair <phone>   forget one phone: a pairing, or one gone from the account
  *   codedroid-mcp status [phone]   what the running daemon sees
  *   codedroid-mcp stop             stop the running daemon
  *   codedroid-mcp call <tool> [json]  call one tool and print the result (scripts, CI)
@@ -101,7 +101,7 @@ Usage:
                                     (--server=<url> when the phone's command has it).
                                     Pair each phone: earlier pairings stay.
   codedroid-mcp connect [phone]     Connect to the phones now; the first time, tap Allow on each
-  codedroid-mcp unpair <phone>      Forget a paired phone (its id or model)
+  codedroid-mcp unpair <phone>      Forget a phone that is gone (its id or model)
   codedroid-mcp status [phone]      What the running daemon sees
   codedroid-mcp stop                Stop the running daemon
   codedroid-mcp call <tool> [json]  Call one tool and print the result
@@ -550,10 +550,16 @@ async function main() {
   if (command === "unpair") {
     const selector = args._.slice(1).join(" ");
     if (!selector) fatal("Usage: codedroid-mcp unpair <phone>, the phone's id or model as codedroid-mcp status shows it.");
-    const { describeHost, unpair } = await import("./host.js");
+    const { describeHost, deviceKey, findHost, readAccount, readHosts, unpair } = await import("./host.js");
+    const { fetchDevices, removeDevice } = await import("./account.js");
+    const account = readAccount();
     let removed;
     try {
-      removed = unpair(selector);
+      // `status` may show a phone newer than the saved list; without the server, that list serves.
+      const accountDevices = account ? await fetchDevices(account).catch(() => undefined) : undefined;
+      removed = findHost(readHosts({ accountDevices }), selector);
+      if (removed.account) await removeDevice(account, removed.device.id);
+      else unpair(deviceKey(removed));
     } catch (e) {
       fatal(e.message);
     }
@@ -565,7 +571,9 @@ async function main() {
       if (stillRunning(stopped.status)) fatal(`Unpaired, but ${notStopped(stopped)}`);
     }
     process.stdout.write(
-      `Unpaired ${describeHost(removed)}. To also remove this computer on the phone: CodeDroid > Settings > Computers.\n`,
+      removed.account
+        ? `Removed ${describeHost(removed)} from your account's phones. It is listed again if CodeDroid on it comes back.\n`
+        : `Unpaired ${describeHost(removed)}. To also remove this computer on the phone: CodeDroid > Settings > Computers.\n`,
     );
     return;
   }
