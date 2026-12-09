@@ -11,7 +11,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { adbArgv, createAdbTool, MAX_OUTPUT_CHARS, phoneCommand } from "../src/adb-tool.js";
+import { Phones } from "../src/phones.js";
+import { RoutingError } from "../src/proxy-core.js";
 
 /** Records every invocation and replays a canned result. */
 function makeRunner(impl) {
@@ -609,8 +612,10 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
     };
     return { phones, requests, tracked, track: (...args) => tracked.push(args) };
   };
+  // As adb is with no device: logcat waits for one until it is stopped, the rest fail at once.
   const noDevices = makeRunner((file, args) => {
     if (args[0] === "devices") return { stdout: "List of devices attached\n\n", stderr: "" };
+    if (args[0] === "logcat") throw Object.assign(new Error("killed"), { killed: true, signal: "SIGTERM", code: null, stdout: "", stderr: "- waiting for device -" });
     throw Object.assign(new Error("Command failed: adb"), { code: 1, stdout: "", stderr: "adb: no devices/emulators found" });
   });
   const noAdb = makeRunner(() => {
@@ -636,6 +641,7 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
     const { phones, requests } = makePhones(ok({ exit_code: 0, stdout: "line\n", stderr: "" }));
     const result = await createAdbTool({ run, env: {}, phones }).handler({ command: "logcat -d -s 'My Tag'" });
     assert.equal(result.content[0].text, "line");
+    assert.ok(!run.calls.some((c) => c.args[0] === "logcat"), "never waits on adb's logcat");
     assert.deepEqual(requests[0].request.params.arguments, { command: "logcat -d -s 'My Tag'", timeout_s: 60, tail: true, binary: false });
   }
   // A serial picked for adb, a command about adb, or no phone paired: adb's answer stands.
@@ -676,10 +682,48 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
   }
   {
     const { phones } = makePhones(() => {
-      throw new Error("2 phones are paired; say which with the device argument");
+      throw new RoutingError("2 phones are paired; say which with the device argument");
     }, 2);
     const { content: [{ text }] } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id" });
     assert.match(text, /no devices\/emulators found[^]*could not run it on the phone either: 2 phones are paired/);
+  }
+  // Sent but unanswered (a timeout, a dropped link): queued behind another, it may still run.
+  {
+    const { phones } = makePhones(() => {
+      throw new McpError(ErrorCode.RequestTimeout, "Request timed out");
+    });
+    const { content: [{ text }], isError } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell touch /data/local/tmp/x", device: "Pixel 9" });
+    assert.equal(isError, true);
+    assert.match(text, /lost the phone's answer \(MCP error -32001: Request timed out\)\. The command may or may not have run/);
+    assert.doesNotMatch(text, /could not run it/);
+  }
+  // A serial the phone was seen on, gone from adb since: the phone runs it; still there: adb does.
+  {
+    const pairing = { serial: "OLD", device: { model: "Google Pixel 9" } };
+    const phones = { ...makePhones(ok({ exit_code: 0, stdout: "phone", stderr: "" })).phones, select: () => [{ pairing }] };
+    const gone = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
+    assert.equal(gone.content[0].text, "phone");
+    const run = makeRunner((file, args) => (args[0] === "devices" ? { stdout: "List of devices attached\nOLD device usb:1 transport_id:1\n", stderr: "" } : { stdout: "adb", stderr: "" }));
+    const there = await createAdbTool({ run, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
+    assert.equal(there.content[0].text, "adb");
+    assert.deepEqual(run.calls.at(-1).args, ["-s", "OLD", "shell", "id"]);
+  }
+  // Phones keeps a pairing's manager while its link is the same, and its serial as adb sees it now.
+  {
+    let serial = "OLD";
+    const managers = [];
+    const list = new Phones({
+      pairings: () => [{ server: "https://s", token: "t", device: { id: "1", model: "Google Pixel 9" }, ...(serial ? { serial } : {}) }],
+      createManager: () => {
+        const manager = { close() {} };
+        managers.push(manager);
+        return manager;
+      },
+    });
+    assert.equal(list.select()[0].pairing.serial, "OLD");
+    serial = null;
+    assert.equal(list.select()[0].pairing.serial, undefined, "unplugged: no serial");
+    assert.equal(managers.length, 1, "the same link, the same manager");
   }
   // Results as adb gives them: exit codes, timeouts, binary, a cut, instrumentation.
   for (const [body, expected, isError] of [

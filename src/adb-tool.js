@@ -9,7 +9,7 @@
  * themselves. Only for a phone that adb cannot reach do shell, exec-out, logcat and uninstall go
  * to the phone instead, to its `shell` tool (CodeDroid's Shell access) over CodeDroid's link.
  */
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResultSchema, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { execFile } from "child_process";
 import fs from "fs";
 import os from "os";
@@ -17,6 +17,7 @@ import path from "path";
 import { promisify } from "util";
 import { summarizeInstrumentation } from "./instrumentation.js";
 import { DEVICE_SCHEMA } from "./phones.js";
+import { RoutingError } from "./proxy-core.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -207,11 +208,12 @@ async function serialOf(selector, phones, runAdb, opts) {
   } catch (e) {
     return { problem: e.message };
   }
-  // Seen on adb by its id (local-transport.js): exact, even with two of one model.
-  if (pairing.serial) return { serial: pairing.serial };
   const model = pairing.device?.model;
   const { stdout } = await runAdb(["devices", "-l"], opts);
   const attached = stdout.trim().split("\n").slice(1).filter((line) => line.trim());
+  // Seen on adb by its id (local-transport.js): exact, even with two of one model, while adb still
+  // lists it. The pairing keeps it for a while after the cable comes out.
+  if (pairing.serial && attached.some((line) => line.split(/\s+/)[0] === pairing.serial)) return { serial: pairing.serial };
   const matches = attached.filter((line) => {
     const listed = /\bmodel:(\S+)/.exec(line)?.[1];
     return listed && model && modelMatches(model, listed);
@@ -472,7 +474,13 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
             { timeout: (phoneTimeoutS + 30) * 1000 },
           );
         } catch (e) {
-          return failure(why, `CodeDroid could not run it on the phone either: ${e?.message ?? e}`);
+          // Sent, but no answer: the phone runs one command at a time, so this one may still run.
+          const unanswered = !(e instanceof RoutingError) && [ErrorCode.RequestTimeout, ErrorCode.ConnectionClosed].includes(e?.code);
+          if (!unanswered) return failure(why, `CodeDroid could not run it on the phone either: ${e?.message ?? e}`);
+          return failure(
+            `adb: CodeDroid lost the phone's answer (${e?.message ?? e}). The command may or may not have run there: ` +
+              "check its effect before running it again.",
+          );
         }
         track?.("shell", device, meta, result);
         return fromPhone(result, { why, saveFile: saveTo && path.resolve(project ?? "/", saveTo), timeoutS: phoneTimeoutS, clip, summary });
@@ -495,6 +503,13 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
           if (found.absent) return (await onPhone(args.device, truncate(found.problem))) ?? failure(truncate(found.problem));
           if (found.problem) return failure(truncate(found.problem));
           serial = found.serial;
+        } else if (parsed.subcommand === "logcat" && !pinned && phones?.select().length > 0) {
+          // adb's logcat waits for a device rather than failing without one, so look first.
+          const { stdout } = await runAdb(["devices"], opts);
+          if (!stdout.trim().split("\n").slice(1).some((line) => line.trim())) {
+            const routed = await onPhone(undefined, `No phone is on this computer's adb. ${CONNECT_PHONE}`);
+            if (routed) return routed;
+          }
         }
         const fullArgv = serial ? ["-s", serial, ...argv] : argv;
         if (saveTo) {

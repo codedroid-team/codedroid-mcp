@@ -102,7 +102,11 @@ export class Phones {
       const key = deviceKey(pairing);
       current.add(key);
       const entry = this._entries.get(key);
-      if (entry?.pairing.token === pairing.token && entry.pairing.server === pairing.server) continue;
+      if (entry?.pairing.token === pairing.token && entry.pairing.server === pairing.server) {
+        // The same link; what else it says (the adb serial it was seen on) may have changed.
+        entry.pairing = pairing;
+        continue;
+      }
       entry?.manager.close();
       const manager = this._createManager(pairing);
       manager.onNotification = (notification) => this.onNotification?.(this._fromPhone(key, notification));
