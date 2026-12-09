@@ -9,25 +9,20 @@ MCP client. The phone doesn't need to be on your network or plugged in.
 
 ## Get started
 
-1. Install [CodeDroid](https://play.google.com/store/apps/details?id=com.codedroid.agent) on your
-   phone and sign in with Google.
-2. Run:
+```bash
+npx -y @codedroid/mcp setup
+```
 
-   ```bash
-   npx -y @codedroid/mcp setup
-   ```
+Then restart your coding agent and ask it to read the screen on your phone.
 
-   It adds CodeDroid to the MCP clients on this computer, signs you in with the same Google account,
-   and connects your phones.
-3. Restart your client and ask it:
+- `setup` adds CodeDroid to your MCP clients, signs you in with Google, and connects your phones.
+- Your phone needs the [CodeDroid app](https://play.google.com/store/apps/details?id=com.codedroid.agent),
+  signed in with the same Google account. `setup` installs it for you on a phone plugged in over USB.
+- Tap **Allow** on the phone the first time your computer connects.
+- Needs Node.js 20+. [adb](https://developer.android.com/tools/releases/platform-tools) is optional,
+  for USB setup, logcat and instrumentation tests.
 
-   > Open my app on the phone, sign in, and check logcat for crashes.
-
-Tap **Allow** on the phone the first time. Requires Node.js 20+.
-[adb](https://developer.android.com/tools/releases/platform-tools) is optional (USB setup, logcat,
-instrumentation tests).
-
-### Install for one client
+### Other ways to install
 
 | Client | Install |
 | --- | --- |
