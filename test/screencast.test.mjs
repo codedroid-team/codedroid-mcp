@@ -708,14 +708,14 @@ async function relayCasts() {
     phone.muted = true;
     phone = fakeCodeDroid({ tools: false });
     assert.deepEqual(await gone, { code: 1001, reason: "the screencast ended" });
-    assert.match(quietSaid.at(-1).reason, /^Pixel 9 \(dev-pixel\) stopped answering\. CodeDroid on Pixel 9 \(dev-pixel\) is older than screencasts through CodeDroid/);
+    assert.match(quietSaid.at(-1).reason, /^Pixel 9 \(dev-pixel\) stopped answering\. CodeDroid on Pixel 9 \(dev-pixel\) \(test\) is older than screencasts through CodeDroid/);
     assert.equal(relayHub.status().length, 0);
 
     // A CodeDroid from before casts: told to update, or to use adb.
     phone = fakeCodeDroid({ tools: false });
     const old = await relayTool.handler({ device: "pixel" });
     assert.equal(old.isError, true);
-    assert.match(old.content[0].text, /CodeDroid on Pixel 9 \(dev-pixel\) is older than screencasts through CodeDroid: update it on the phone, or connect the phone to this computer's adb/);
+    assert.match(old.content[0].text, /CodeDroid on Pixel 9 \(dev-pixel\) \(test\) is older than screencasts through CodeDroid, which need 0\.1\.1420 or later: open CodeDroid on the phone and install its update .*, or connect the phone to this computer's adb/);
     assert.equal(relayHub.status().length, 0);
 
     // Stopping from this side stops the phone's cast and closes its link.
@@ -865,9 +865,9 @@ async function switchingCasts() {
     samsungLine = "";
     servers.get("R5CT1").close();
     await waitFor(() => oldSaid.filter((m) => m.type === "reconnecting").length === 2, "the refusal said");
-    assert.match(oldSaid.filter((m) => m.type === "reconnecting")[1].message, /^The phone left adb\. CodeDroid on Samsung SM-S921U \(dev-s24\) is older than screencasts through CodeDroid: .* The stream continues here once it is on adb again\.$/);
+    assert.match(oldSaid.filter((m) => m.type === "reconnecting")[1].message, /^The phone left adb\. CodeDroid on Samsung SM-S921U \(dev-s24\) \(test\) is older than screencasts through CodeDroid, .* The stream continues here once it is on adb again\.$/);
     await oldGone;
-    assert.match(oldSaid.at(-1).reason, /^The stream from R5CT1 ended\. CodeDroid on Samsung SM-S921U \(dev-s24\) is older than screencasts/);
+    assert.match(oldSaid.at(-1).reason, /^The stream from R5CT1 ended\. CodeDroid on Samsung SM-S921U \(dev-s24\) \(test\) is older than screencasts/);
 
     // Stopped by its serial while off adb (Ctrl+C in the command that started it): it still stops.
     samsungLine = SAMSUNG;
