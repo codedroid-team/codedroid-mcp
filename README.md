@@ -40,8 +40,8 @@ Things to ask once it's connected:
 
 | Client | Install |
 | --- | --- |
-| Claude Code | `claude plugin install codedroid --marketplace codedroid-team/codedroid-mcp` |
-| Codex | `codex plugin marketplace add codedroid-team/codedroid-mcp && codex plugin add codedroid@codedroid` |
+| Claude Code | `claude plugin install codedroid --marketplace codedroid-ai/codedroid-mcp` |
+| Codex | `codex plugin marketplace add codedroid-ai/codedroid-mcp && codex plugin add codedroid@codedroid` |
 | Cursor | [Add to Cursor](https://cursor.com/en/install-mcp?name=codedroid&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjb2RlZHJvaWQvbWNwIl19) |
 | VS Code | [Install in VS Code](https://vscode.dev/redirect/mcp/install?name=codedroid&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40codedroid%2Fmcp%22%5D%7D) |
 | Antigravity, Claude Desktop, Windsurf, Zed | `npx -y @codedroid/mcp setup --client=antigravity` (or `claude-desktop`, `windsurf`, `zed`) |

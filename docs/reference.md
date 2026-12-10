@@ -828,7 +828,7 @@ login like any other: the phone shows it in **Settings → Computers**, and it s
 at least every 30 days. Then, in a workflow:
 
 ```yaml
-- uses: codedroid-team/codedroid-mcp/action@main
+- uses: codedroid-ai/codedroid-mcp/action@main
   with:
     token: ${{ secrets.CODEDROID_TOKEN }}
     flow: e2e/flows/TC-01.yaml
@@ -963,7 +963,7 @@ what ships carries a new version, and CI holds it to that.
    start; the Claude plugin directory follows `main` for `claude-plugin/` and checks each commit itself.
 
 Publishing needs npm to trust the workflow, once: on npmjs.com, under the package's **Settings** >
-**Trusted publishing**, add GitHub Actions with repository `codedroid-team/codedroid-mcp` and
+**Trusted publishing**, add GitHub Actions with repository `codedroid-ai/codedroid-mcp` and
 workflow `release.yml`. Or put a granular automation token in the repository's secrets as
 `NPM_TOKEN`, which the workflow uses when it is there. By hand, `npm publish --access public` from a
 checkout of `main` still works; `release.yml` then adds the tag and the GitHub release the next time it

@@ -72,7 +72,7 @@ the [privacy policy](https://www.codedroid.com/privacy#claude-plugin) and [terms
 
 ## Need help?
 
-[Open an issue](https://github.com/codedroid-team/codedroid-mcp/issues), or revoke and reconnect
+[Open an issue](https://github.com/codedroid-ai/codedroid-mcp/issues), or revoke and reconnect
 from **CodeDroid > Settings > Computers** on the phone.
 
 ## License

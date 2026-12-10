@@ -1,4 +1,4 @@
-# Publishes server.json to the official MCP Registry under io.github.codedroid-team.
+# Publishes server.json to the official MCP Registry under io.github.codedroid-ai.
 # GitHub OIDC proves the run comes from this org's repository, so any maintainer who can run
 # workflows can publish; the interactive `mcp-publisher login github` needs an org Owner.
 # release.yml runs it after publishing to npm; by hand, run it once the npm release server.json names is live.

@@ -30,7 +30,7 @@ for (const field of ["displayName", "repository", "license", "icon", "privacyPol
 }
 // The portal reads supportUrl and termsOfServiceUrl from the README; documentationUrl, which it
 // asks plugin.json for, points at the plugin's own README.
-assert.equal(manifest.documentationUrl, "https://github.com/codedroid-team/codedroid-mcp/blob/main/claude-plugin/README.md");
+assert.equal(manifest.documentationUrl, "https://github.com/codedroid-ai/codedroid-mcp/blob/main/claude-plugin/README.md");
 for (const field of ["supportUrl", "termsOfServiceUrl"]) {
   assert.ok(!(field in manifest), `${field}: not a field the directory recognizes in plugin.json`);
 }
