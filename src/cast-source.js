@@ -26,6 +26,8 @@ export class CastSource {
     this.startedAt = null;
     /** Set by the hub: the stream ended, with why. */
     this.onclose = null;
+    /** Ended on purpose (stop(), or the person on the phone), not lost. */
+    this.stopped = false;
     this._log = log;
     this._listeners = new Set();
     this._session = null;
@@ -141,6 +143,7 @@ export class CastSource {
   }
 
   stop(reason = "stopped") {
+    this.stopped = true;
     this._close(reason);
   }
 

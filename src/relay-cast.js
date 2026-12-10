@@ -154,13 +154,18 @@ export class RelaySource extends CastSource {
     const parsed = refusalOf(result);
     if (!result.isError) return parsed;
     if (parsed.error === "bad_args" && /No tool named/.test(parsed.message ?? "")) {
-      throw new Error(
+      const error = new Error(
         `CodeDroid on ${this._label} is older than screencasts through CodeDroid: update it on the phone, ` +
           "or connect the phone to this computer's adb (USB or Wireless debugging).",
       );
+      error.code = "outdated";
+      error.refusal = true;
+      throw error;
     }
     const error = new Error([parsed.message, parsed.hint].filter(Boolean).join(" ") || `${name} failed.`);
     error.code = parsed.error;
+    /** The phone said no, as opposed to a link that failed. */
+    error.refusal = true;
     throw error;
   }
 
@@ -192,6 +197,8 @@ export class RelaySource extends CastSource {
         if (params.message) this._notice(String(params.message));
         break;
       case "ended":
+        // Stop on the phone is the person there ending it; anything else (a capture that failed) is a loss.
+        if (/^Stopped on the phone/i.test(params.reason ?? "")) this.stopped = true;
         this._close(params.reason ? String(params.reason) : `${this._label} ended the screencast.`);
         break;
       default:
