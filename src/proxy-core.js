@@ -57,6 +57,7 @@ export const UNQUEUED_TOOLS = new Set([
   "claim_device",
   "release_device",
   "save_tests",
+  "shell",
 ]);
 
 /**
@@ -131,9 +132,9 @@ function toolError(text) {
  * @param {number} [options.connectWaitMs] how long a new session waits for the backend before
  *   opening with the local tools alone
  * @param {number} [options.listWaitMs] in such a session, how long tools/list waits for it
- * @param {(definition: object) => object} [options.shapeTool]
- *   Reshapes each backend tool in tools/list (options this computer adds, loading hints). The
- *   daemon passes it; the shim lists what the daemon shaped.
+ * @param {(definition: object) => object | null} [options.shapeTool]
+ *   Reshapes each backend tool in tools/list (options this computer adds, loading hints), or leaves
+ *   it out with null. The daemon passes it; the shim lists what the daemon shaped.
  * @param {(call: {name: string, args: object, forward: (args: object) => Promise<object>, meta: object}) => Promise<object>} [options.interceptCall]
  *   Wraps each backend tool call: it may change the arguments the phone gets and the result the
  *   model sees, by calling forward (once, or not at all). The daemon's session tools use it.
@@ -266,7 +267,7 @@ export async function buildProxyServer({
       return {
         ...backendResult,
         tools: [
-          ...backendResult.tools.map((definition) => shapeTool(definition)),
+          ...backendResult.tools.map((definition) => shapeTool(definition)).filter(Boolean),
           ...[...localToolsByName.values()].map((t) => t.definition),
         ],
       };

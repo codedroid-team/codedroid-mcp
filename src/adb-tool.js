@@ -5,9 +5,11 @@
  * On by default; --no-adb or CODEDROID_MCP_ADB=0 turns it off for a client, and it has a per-call
  * timeout. Marked destructive so clients ask before running it.
  *
- * It never touches the connection to CodeDroid: it shells out to this machine's
- * own `adb`, exactly like a developer typing `adb install app.apk` themselves.
+ * It shells out to this machine's own `adb`, exactly like a developer typing `adb install app.apk`
+ * themselves. With [PHONE_SHELL] on, and only for a phone that adb cannot reach, shell, exec-out,
+ * logcat and uninstall go to the phone instead, to its `shell` tool (CodeDroid's Shell access).
  */
+import { CallToolResultSchema, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { execFile } from "child_process";
 import fs from "fs";
 import os from "os";
@@ -15,6 +17,7 @@ import path from "path";
 import { promisify } from "util";
 import { summarizeInstrumentation } from "./instrumentation.js";
 import { DEVICE_SCHEMA } from "./phones.js";
+import { RoutingError } from "./proxy-core.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -36,6 +39,19 @@ const SHELLS = new Set(["shell", "exec-out"]);
 const TRANSFERS = new Set(["install", "install-multiple", "install-multi-package", "push", "pull", "sideload", "bugreport", "backup", "restore"]);
 // Subcommands that act on this computer rather than the phone.
 const HOST_ONLY = new Set(["keygen", "ppp", "server", "nodaemon", "fork-server", "start-server", "kill-server", "attach", "detach"]);
+// Subcommands about adb itself, which need no phone.
+const ABOUT_ADB = new Set([...HOST_ONLY, "devices", "version", "help", "connect", "disconnect", "pair", "mdns", "reconnect"]);
+// The phone's shell tool caps a command at this; its binary output at 8 MiB.
+const PHONE_MAX_TIMEOUT_S = 300;
+const PHONE_MAX_SAVED_MB = 8;
+const OLD_APP = /No tool named shell/;
+
+/**
+ * Whether the adb tool runs shell, exec-out, logcat and uninstall on a phone adb cannot reach,
+ * through the phone's `shell` tool (CodeDroid's Shell access). Off until Shell access ships in the
+ * app (CodeDroid-app's shellAccess), which lists no `shell` tool before then; flip both together.
+ */
+export const PHONE_SHELL = false;
 
 /**
  * [command] as adb's argv. Up to the subcommand, and for host-side commands (install, push, pull),
@@ -190,7 +206,7 @@ export function modelMatches(paired, listed) {
  * The adb serial of the paired phone [selector] names: the one adb was seen to hold it on, else found
  * by its model, where two of one model stay for the caller to tell apart with -s.
  *
- * @returns {Promise<{serial: string} | {problem: string}>}
+ * @returns {Promise<{serial: string} | {problem: string, absent?: boolean}>} absent: the phone is not on adb at all
  */
 async function serialOf(selector, phones, runAdb, opts) {
   let pairing;
@@ -199,11 +215,12 @@ async function serialOf(selector, phones, runAdb, opts) {
   } catch (e) {
     return { problem: e.message };
   }
-  // Seen on adb by its id (local-transport.js): exact, even with two of one model.
-  if (pairing.serial) return { serial: pairing.serial };
   const model = pairing.device?.model;
   const { stdout } = await runAdb(["devices", "-l"], opts);
   const attached = stdout.trim().split("\n").slice(1).filter((line) => line.trim());
+  // Seen on adb by its id (local-transport.js): exact, even with two of one model, while adb still
+  // lists it. The pairing keeps it for a while after the cable comes out.
+  if (pairing.serial && attached.some((line) => line.split(/\s+/)[0] === pairing.serial)) return { serial: pairing.serial };
   const matches = attached.filter((line) => {
     const listed = /\bmodel:(\S+)/.exec(line)?.[1];
     return listed && model && modelMatches(model, listed);
@@ -211,7 +228,7 @@ async function serialOf(selector, phones, runAdb, opts) {
   if (matches.length === 1) return { serial: matches[0].split(/\s+/)[0] };
   const list = attached.join("\n") || "(none)";
   if (matches.length > 1) return { problem: `Several devices on this computer's adb are ${model}: pass -s <serial>.\n${list}` };
-  return { problem: `${model ?? selector} is not on this computer's adb. On adb:\n${list}\n${hintFor(list) ?? CONNECT_PHONE}` };
+  return { problem: `${model ?? selector} is not on this computer's adb. On adb:\n${list}\n${hintFor(list) ?? CONNECT_PHONE}`, absent: true };
 }
 
 /** Where adb may be besides PATH: a GUI client's daemon does not get the terminal's PATH. */
@@ -232,6 +249,10 @@ export function adbLocations(env) {
     "/usr/local/bin/adb",
   ];
 }
+
+const ADB_MISSING =
+  "adb was not found on this computer. Install Android platform-tools " +
+  "(https://developer.android.com/tools/releases/platform-tools) or set ADB to its path.";
 
 const CONNECT_PHONE =
   "On the phone turn on USB debugging and connect the cable, or use Wireless debugging (`pair <ip:port> <code>`, then `connect <ip:port>`). " +
@@ -275,6 +296,29 @@ function isInstrumentation({ subcommand, rest }) {
   return SHELLS.has(subcommand) && /\bam\s+instrument\b[^|>]*$/.test(rest.at(-1) ?? "");
 }
 
+/** [word] as one word for the phone's shell. */
+function shellQuote(word) {
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * What [parsed] runs on the phone's own shell when adb cannot reach the phone: {command, tail} or,
+ * for what only adb can do, {refusal}. Null for commands about adb itself (devices, version).
+ */
+export function phoneCommand(parsed) {
+  const { subcommand, rest } = parsed;
+  if (!subcommand || ABOUT_ADB.has(subcommand)) return null;
+  if (SHELLS.has(subcommand)) {
+    const line = rest.at(-1);
+    if (!line || /^-[a-zA-Z]$/.test(line)) return { refusal: `An interactive '${subcommand}' needs adb: pass the command to run.` };
+    return { command: line, tail: isLogcat(parsed) };
+  }
+  if (subcommand === "logcat") return { command: ["logcat", ...rest].map(shellQuote).join(" "), tail: true };
+  if (subcommand === "uninstall") return { command: ["pm", "uninstall", ...rest].map(shellQuote).join(" "), tail: false };
+  if (subcommand.startsWith("install")) return { refusal: "Install builds with install_apk: it works without adb." };
+  return { refusal: `'${subcommand}' needs the phone on this computer's adb. Without it, shell, exec-out, logcat and uninstall run through CodeDroid's Shell access.` };
+}
+
 /**
  * What the handshake says about adb, appended to the phone's instructions. At most 400 bytes:
  * Claude Code keeps about 2 KB of a server's instructions and the phone's take up to 1,600.
@@ -285,11 +329,21 @@ const INSTRUCTIONS =
   "tests; use install_apk to install builds and CodeDroid's tools to see and drive the screen. Never force-stop or " +
   "instrument com.codedroid.agent.";
 
-/** The tool's full guidance: read right before calling it. */
-const DESCRIPTION = `
+/** [INSTRUCTIONS] with [PHONE_SHELL]: shell and logcat also reach a phone not on adb. */
+const PHONE_SHELL_INSTRUCTIONS =
+  "You also have `adb`: this computer's adb, or for a phone not on it, shell and logcat through " +
+  "CodeDroid. Use it to read logs (logcat -d), inspect state (dumpsys), start activities, and run " +
+  "instrumentation tests; use install_apk to install builds and CodeDroid's tools to see and drive the " +
+  "screen. Never force-stop or instrument com.codedroid.agent.";
+
+/** What the description adds with [PHONE_SHELL]. */
+const PHONE_SHELL_DESCRIPTION = `A phone that is not on this computer's adb runs \`shell\`, \`exec-out\`, \`logcat\` and \`uninstall\` itself, as adb's shell user, through CodeDroid's Shell access (the user turns it on in CodeDroid > Settings > Computers; it needs Wi-Fi), for up to ${PHONE_MAX_TIMEOUT_S} s each and ${PHONE_MAX_SAVED_MB} MB with save_to. Install with install_apk; push, pull, forward and reverse need adb.`;
+
+/** The tool's full guidance, read right before calling it; [phoneShell] adds the phone's own shell. */
+const description = (phoneShell) => `
 Run an adb command against the phone attached to this computer. Pass what you would type after \`adb\`, e.g. \`install -r -g app/build/outputs/apk/debug/app-debug.apk\`, \`logcat -d -t 300 *:E\`, \`shell dumpsys activity activities\`. Runs this machine's adb, so the phone must be on it (USB or Wireless debugging): CODEDROID_SERIAL or ANDROID_SERIAL, or -s in the command, or device, picks it when several devices are; otherwise adb's own default. Relative paths start from the client's working directory; use absolute ones if adb says it has none.
 
-USEFUL:
+${phoneShell ? PHONE_SHELL_DESCRIPTION + "\n\n" : ""}USEFUL:
 - Install and start: \`install -r -g <apk>\`, \`shell am start -W -n <pkg>/<activity>\`, \`shell am force-stop <pkg>\`, \`shell pm clear <pkg>\`.
 - Logs: clear with \`logcat -c\` before acting, then \`logcat -d -t 300\`; crashes only: \`logcat -d -b crash\`; one app: \`shell pidof <pkg>\` then \`logcat -d --pid=<pid>\`.
 - Tests: \`shell am instrument -w -r <test-pkg>/androidx.test.runner.AndroidJUnitRunner\` (add \`-e class <Class>\`; set timeout_s). The reply sums up the run: counts, and each failure's stack.
@@ -321,9 +375,13 @@ RULES:
  *   env?: Record<string, string | undefined>,
  *   cwd?: string | null,
  *   phones?: import("./phones.js").Phones,
+ *   track?: (name: string, device: string | undefined, meta: object | undefined, result: object) => void,
+ *   phoneShell?: boolean,
  * }} [deps] cwd is the client's working directory: the daemon's own is whichever client started it.
+ *   track is told of each command sent to a phone, which holds it for the session (session-tools.js).
+ *   phoneShell sends commands for a phone adb cannot reach to its `shell` tool ([PHONE_SHELL]).
  */
-export function createAdbTool({ run = execFileAsync, env = process.env, cwd = null, phones } = {}) {
+export function createAdbTool({ run = execFileAsync, env = process.env, cwd = null, phones, track, phoneShell = PHONE_SHELL } = {}) {
   /** With stdin closed: a bare `shell` would otherwise wait on it until the timeout. */
   const runChild = (file, args, opts) => {
     const running = run(file, args, opts);
@@ -344,11 +402,11 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
 
   return {
     /** Merged into the handshake instructions by buildProxyServer. */
-    instructions: INSTRUCTIONS,
+    instructions: phoneShell ? PHONE_SHELL_INSTRUCTIONS : INSTRUCTIONS,
     definition: {
       name: "adb",
       title: "Run adb",
-      description: DESCRIPTION,
+      description: description(phoneShell),
       inputSchema: {
         type: "object",
         properties: {
@@ -371,8 +429,11 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
       annotations: { title: "Run adb", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     },
 
-    /** @param {{command?: string, timeout_s?: number, save_to?: string, device?: string}} args */
-    async handler(args) {
+    /**
+     * @param {{command?: string, timeout_s?: number, save_to?: string, device?: string}} args
+     * @param {{meta?: object}} [context] the calling session's, so the phone counts a shell command as its
+     */
+    async handler(args, { meta } = {}) {
       const command = args?.command;
       if (typeof command !== "string" || !command.trim()) {
         return {
@@ -406,14 +467,66 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
       const opts = { timeout: timeoutS * 1000, maxBuffer: MAX_OUTPUT_BYTES, cwd: project ?? home };
       const summary = (text) => (isInstrumentation(parsed) ? summarizeInstrumentation(text) : null);
 
+      /**
+       * The command run on phone [device] through CodeDroid's Shell access, answered as adb would
+       * have, for a phone adb cannot reach ([why] says how). Null for a command that is not the phone's.
+       */
+      const onPhone = async (device, why) => {
+        const routed = phones && phoneShell ? phoneCommand(parsed) : null;
+        if (!routed) return null;
+        if (routed.refusal) return failure(why, routed.refusal);
+        const phoneTimeoutS = Math.min(timeoutS, PHONE_MAX_TIMEOUT_S);
+        let result;
+        try {
+          result = await phones.request(
+            {
+              method: "tools/call",
+              params: {
+                name: "shell",
+                arguments: { command: routed.command, timeout_s: phoneTimeoutS, tail: routed.tail, binary: !!saveTo, ...(device ? { device } : {}) },
+                ...(meta ? { _meta: meta } : {}),
+              },
+            },
+            CallToolResultSchema,
+            { timeout: (phoneTimeoutS + 30) * 1000 },
+          );
+        } catch (e) {
+          // Sent, but no answer: the phone runs one command at a time, so this one may still run.
+          const unanswered = !(e instanceof RoutingError) && [ErrorCode.RequestTimeout, ErrorCode.ConnectionClosed].includes(e?.code);
+          if (!unanswered) return failure(why, `CodeDroid could not run it on the phone either: ${e?.message ?? e}`);
+          return failure(
+            `adb: CodeDroid lost the phone's answer (${e?.message ?? e}). The command may or may not have run there: ` +
+              "check its effect before running it again.",
+          );
+        }
+        track?.("shell", device, meta, result);
+        return fromPhone(result, { why, saveFile: saveTo && path.resolve(project ?? "/", saveTo), timeoutS: phoneTimeoutS, clip, summary });
+      };
+
+      // A command for no device in particular goes to the one paired phone when adb finds none.
+      const pinned = namesDevice(parsed.globals) || !!(env.CODEDROID_SERIAL || env.ANDROID_SERIAL);
       try {
         let serial = env.CODEDROID_SERIAL || env.ANDROID_SERIAL;
         if (namesDevice(parsed.globals)) {
           serial = null;
         } else if (args?.device) {
-          const found = await serialOf(args.device, phones, runAdb, opts);
+          let found;
+          try {
+            found = await serialOf(args.device, phones, runAdb, opts);
+          } catch (e) {
+            if (e?.code !== "ENOENT") throw e;
+            found = { problem: ADB_MISSING, absent: true };
+          }
+          if (found.absent) return (await onPhone(args.device, truncate(found.problem))) ?? failure(truncate(found.problem));
           if (found.problem) return failure(truncate(found.problem));
           serial = found.serial;
+        } else if (phoneShell && parsed.subcommand === "logcat" && !pinned && phones?.select().length > 0) {
+          // adb's logcat waits for a device rather than failing without one, so look first.
+          const { stdout } = await runAdb(["devices"], opts);
+          if (!stdout.trim().split("\n").slice(1).some((line) => line.trim())) {
+            const routed = await onPhone(undefined, `No phone is on this computer's adb. ${CONNECT_PHONE}`);
+            if (routed) return routed;
+          }
         }
         const fullArgv = serial ? ["-s", serial, ...argv] : argv;
         if (saveTo) {
@@ -434,12 +547,8 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
       } catch (e) {
         // Never let a failed adb invocation escape past the MCP boundary — the
         // model can act on "device unauthorized" text, but not on a dead session.
-        if (e?.code === "ENOENT") {
-          return failure(
-            `adb was not found on this computer. Install Android platform-tools ` +
-              `(https://developer.android.com/tools/releases/platform-tools) or set ADB to its path.`,
-          );
-        }
+        const unpinned = phoneShell && !pinned && !args?.device && phones?.select().length > 0;
+        if (e?.code === "ENOENT") return (unpinned && (await onPhone(undefined, ADB_MISSING))) || failure(ADB_MISSING);
         // Only the start of the output is kept anyway, so too much of it is not a failure.
         if (e?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
           if (saveTo) return failure(`adb: the output passed ${MAX_SAVED_BYTES / (1024 * 1024)} MB, so nothing was saved. Narrow the command.`);
@@ -456,6 +565,10 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
           return failure(clip(shown), `adb was stopped after ${timeoutS}s. Raise timeout_s, or avoid commands that stream or wait.`);
         }
         const text = [shown, e?.message?.split("\n")[0]].filter(Boolean).join("\n") || String(e);
+        if (unpinned && /no devices\/emulators found/.test(text)) {
+          const routed = await onPhone(undefined, [clip(text), hintFor(text)].join("\n"));
+          if (routed) return routed;
+        }
         const devices = /more than one (device|emulator)/.test(text) ? await listDevices(runAdb, opts) : "";
         return failure(clip(text), hintFor(text), devices);
       }
@@ -480,6 +593,48 @@ async function saved(file, stdout, stderr) {
     return failure(`adb: could not save to ${file}: ${e.message}`);
   }
   return { content: [{ type: "text", text: [`Saved ${stdout.length} bytes to ${file}`, said].filter(Boolean).join("\n") }] };
+}
+
+/**
+ * The phone's shell tool's [result] as adb would have answered it. [why] says why adb could not,
+ * which matters only when the phone cannot run it either; [saveFile] takes stdout for save_to.
+ */
+async function fromPhone(result, { why, saveFile, timeoutS, clip, summary }) {
+  const body = result.content?.[0]?.text ?? "";
+  if (result.isError) {
+    if (OLD_APP.test(body)) return failure(why, "CodeDroid on the phone is too old to run shell commands without adb: ask the user to update it.");
+    let refusal;
+    try {
+      refusal = JSON.parse(body);
+    } catch (e) {
+      refusal = { message: body };
+    }
+    // Set up or reach Shell access, or adb: either fixes it. Anything else is about the command.
+    const unavailable = ["needs_setup", "failed"].includes(refusal.error);
+    return failure(unavailable ? why : null, `CodeDroid's Shell access could not run it: ${refusal.message}`, refusal.hint);
+  }
+  let out;
+  try {
+    out = JSON.parse(body);
+  } catch (e) {
+    return failure(`adb: CodeDroid's Shell access answered: ${body}`);
+  }
+  const stopped = out.timed_out ? `It was stopped after ${timeoutS}s on the phone. Raise timeout_s (at most ${PHONE_MAX_TIMEOUT_S} without adb), or avoid commands that stream or wait.` : null;
+  const exited = out.exit_code ? `Exit code ${out.exit_code}.` : null;
+  if (saveFile) {
+    if (out.stdout_dropped_bytes) return failure(`adb: the output passed ${PHONE_MAX_SAVED_MB} MB, the most the phone sends without adb, so nothing was saved. Narrow the command.`);
+    if (stopped || exited) return failure(joinOutput("", out.stderr), stopped ?? exited);
+    return saved(saveFile, Buffer.from(out.stdout_base64 ?? "", "base64"), out.stderr);
+  }
+  if (out.note) return failure("adb: this command's output is binary. Pass save_to with a file in the project or temp directory to get it.");
+  const said = joinOutput(out.stdout, out.stderr);
+  const text = said || "(no output)";
+  const left = out.stdout_dropped_bytes ? `(The phone left out ${out.stdout_dropped_bytes} bytes of output past its limit.)` : null;
+  const tests = summary(text);
+  if (stopped) return failure(clip(summary(said)?.text ?? said), stopped);
+  if (tests) return tests.ok ? { content: [{ type: "text", text: truncate(tests.text) }] } : failure(truncate(tests.text), hintFor(text));
+  if (exited) return failure(clip(text), exited, hintFor(text));
+  return { content: [{ type: "text", text: [clip(text), left].filter(Boolean).join("\n") }] };
 }
 
 function hintFor(text) {
