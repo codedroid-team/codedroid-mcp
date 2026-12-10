@@ -47,6 +47,7 @@ function makeFakePhoneTransport() {
           required: ["text"],
         },
       },
+      { name: "shell", description: "Run a shell command", inputSchema: { type: "object", properties: { command: { type: "string" } } } },
     ],
   }));
   phone.setRequestHandler(CallToolRequestSchema, async (req) => {
@@ -54,6 +55,10 @@ function makeFakePhoneTransport() {
       // A task still running: get_task waits on it, off the screen.
       await new Promise((r) => setTimeout(r, 300));
       return { content: [{ type: "text", text: "task done" }] };
+    }
+    if (req.params.name === "shell") {
+      const session = req.params._meta?.["com.codedroid/session"] ? "a session's" : "no session's";
+      return { content: [{ type: "text", text: JSON.stringify({ exit_code: 0, stdout: `ran ${req.params.arguments.command} for ${session}`, stderr: "" }) }] };
     }
     inFlightCalls++;
     maxInFlightCalls = Math.max(maxInFlightCalls, inFlightCalls);
@@ -101,7 +106,8 @@ try {
   );
   const toolsA = await a.client.listTools();
   // The phone's "echo" and the daemon's own codedroid_status; no adb with CODEDROID_MCP_ADB=0, but
-  // the screencast, which then goes through CodeDroid alone.
+  // the screencast, which then goes through CodeDroid alone. No phone "shell" either: Shell access
+  // is off (PHONE_SHELL) until it ships.
   assert.deepEqual(
     toolsA.tools.map((t) => t.name).sort(),
     ["batch", "codedroid_devices", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "save_e2e_tests", "screencast"],
@@ -278,6 +284,8 @@ const armed = await startDaemon({
   pairings: () => [PAIRING],
   phoneTransportFactory: makeFakePhoneTransport,
   log: () => {},
+  // Shell access on, as it will ship, so adb can run the phone's shell (it ships off: PHONE_SHELL).
+  phoneShell: true,
   home,
 });
 
@@ -288,7 +296,7 @@ try {
   assert.deepEqual(
     tools.tools.map((t) => t.name).sort(),
     ["adb", "batch", "codedroid_devices", "codedroid_setup_phone", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "save_e2e_tests", "screencast"],
-    "the daemon merges the host-side adb tool into tools/list",
+    "the daemon merges the host-side adb tool into tools/list, which runs the phone's shell itself",
   );
 
   // The daemon gives adb its phones, so `device` picks one through a real session. save_to survives
@@ -310,6 +318,11 @@ try {
     const kept = await c.client.callTool({ name: "adb", arguments: { command: "exec-out screencap -p", save_to: shot } });
     assert.equal(kept.isError, undefined);
     assert.deepEqual(fs.readFileSync(shot), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]));
+    // A phone adb cannot see runs the command itself, as the calling session's.
+    fs.writeFileSync(fakeAdb, `#!/bin/sh\necho 'adb: no devices/emulators found' >&2\nexit 1\n`, { mode: 0o755 });
+    const routed = await c.client.callTool({ name: "adb", arguments: { command: "shell id" } });
+    assert.equal(routed.isError, undefined);
+    assert.equal(routed.content[0].text, "ran id for a session's");
   } finally {
     delete process.env.ADB;
     fs.rmSync(fakeAdbDir, { recursive: true, force: true });
