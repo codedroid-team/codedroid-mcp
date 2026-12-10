@@ -27,7 +27,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { fetchDevices } from "./account.js";
-import { createAdbTool } from "./adb-tool.js";
+import { createAdbTool, PHONE_SHELL } from "./adb-tool.js";
 import { CLIENT_ADB_HEADER, CLIENT_CWD_HEADER } from "./daemon-transport.js";
 import { describeHost, deviceKey, ensureDaemonToken, readAccount, readHosts } from "./host.js";
 import { createInstallTool } from "./install-tool.js";
@@ -339,6 +339,8 @@ function jsonRpcError(res, status, id, code, message) {
  * @param {() => object | null} [options.update]  A newer release on npm, for codedroid_status; the cache by default.
  * @param {LocalPhones | null} [options.local]  The phones on this computer's adb, reached over adb. Off
  *   with phoneTransportFactory, which chooses every transport, or without the adb tool (--no-adb).
+ * @param {boolean} [options.phoneShell]  The adb tool runs commands for a phone adb cannot reach on its
+ *   `shell` tool (adb-tool.js PHONE_SHELL). Off, the phone's own `shell` is never listed either.
  * @param {ScreencastHub | null} [options.screencasts]  The live views of the phones (screencast.js); null for none.
  * @returns {Promise<{port: number, authToken: string, close: () => Promise<void>, phones: Phones}>}
  *   authToken is this user's daemon token (host.js ensureDaemonToken), which /mcp and /shutdown require.
@@ -360,6 +362,7 @@ export async function startDaemon({
   update = () => cachedUpdate({ home }),
   local = phoneTransportFactory || !enableAdbTool ? null : new LocalPhones({ log }),
   screencasts,
+  phoneShell = PHONE_SHELL,
 } = {}) {
   /** Set once the port is ours (below); no request is handled before that. */
   let authToken = null;
@@ -572,12 +575,13 @@ export async function startDaemon({
                 heldBy(session, createInstallTool({ phones, cwd: clientCwd(req), jobs: installJobs })),
                 ...session.localTools,
                 ...(adbTool
-                  ? [createAdbTool({ cwd: clientCwd(req), phones, track: session.track }), createSetupPhoneTool({ jobs: setupJobs })]
+                  ? [createAdbTool({ cwd: clientCwd(req), phones, track: session.track, phoneShell }), createSetupPhoneTool({ jobs: setupJobs })]
                   : []),
                 ...(casts ? [createScreencastTool(casts)] : []),
               ],
-              // The adb tool runs the phone's shell tool itself when adb cannot reach the phone.
-              shapeTool: (definition) => (adbTool && definition.name === "shell" ? null : session.shapeTool(definition)),
+              // The adb tool runs the phone's shell tool itself when adb cannot reach the phone; without
+              // phoneShell, Shell access is not offered at all.
+              shapeTool: (definition) => (definition.name === "shell" && (adbTool || !phoneShell) ? null : session.shapeTool(definition)),
               interceptCall: session.interceptCall,
               connectWaitMs: CONNECT_WAIT_MS,
               listWaitMs: LIST_WAIT_MS,

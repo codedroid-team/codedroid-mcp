@@ -6,8 +6,8 @@
  * timeout. Marked destructive so clients ask before running it.
  *
  * It shells out to this machine's own `adb`, exactly like a developer typing `adb install app.apk`
- * themselves. Only for a phone that adb cannot reach do shell, exec-out, logcat and uninstall go
- * to the phone instead, to its `shell` tool (CodeDroid's Shell access) over CodeDroid's link.
+ * themselves. With [PHONE_SHELL] on, and only for a phone that adb cannot reach, shell, exec-out,
+ * logcat and uninstall go to the phone instead, to its `shell` tool (CodeDroid's Shell access).
  */
 import { CallToolResultSchema, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { execFile } from "child_process";
@@ -45,6 +45,13 @@ const ABOUT_ADB = new Set([...HOST_ONLY, "devices", "version", "help", "connect"
 const PHONE_MAX_TIMEOUT_S = 300;
 const PHONE_MAX_SAVED_MB = 8;
 const OLD_APP = /No tool named shell/;
+
+/**
+ * Whether the adb tool runs shell, exec-out, logcat and uninstall on a phone adb cannot reach,
+ * through the phone's `shell` tool (CodeDroid's Shell access). Off until Shell access ships in the
+ * app (CodeDroid-app's shellAccess), which lists no `shell` tool before then; flip both together.
+ */
+export const PHONE_SHELL = false;
 
 /**
  * [command] as adb's argv. Up to the subcommand, and for host-side commands (install, push, pull),
@@ -317,18 +324,26 @@ export function phoneCommand(parsed) {
  * Claude Code keeps about 2 KB of a server's instructions and the phone's take up to 1,600.
  */
 const INSTRUCTIONS =
+  "You also have `adb`: this computer's adb, for the phone when it is on USB or Wireless debugging. Use " +
+  "it to read logs (logcat -d), inspect state (dumpsys), start activities, and run instrumentation " +
+  "tests; use install_apk to install builds and CodeDroid's tools to see and drive the screen. Never force-stop or " +
+  "instrument com.codedroid.agent.";
+
+/** [INSTRUCTIONS] with [PHONE_SHELL]: shell and logcat also reach a phone not on adb. */
+const PHONE_SHELL_INSTRUCTIONS =
   "You also have `adb`: this computer's adb, or for a phone not on it, shell and logcat through " +
   "CodeDroid. Use it to read logs (logcat -d), inspect state (dumpsys), start activities, and run " +
   "instrumentation tests; use install_apk to install builds and CodeDroid's tools to see and drive the " +
   "screen. Never force-stop or instrument com.codedroid.agent.";
 
-/** The tool's full guidance: read right before calling it. */
-const DESCRIPTION = `
+/** What the description adds with [PHONE_SHELL]. */
+const PHONE_SHELL_DESCRIPTION = `A phone that is not on this computer's adb runs \`shell\`, \`exec-out\`, \`logcat\` and \`uninstall\` itself, as adb's shell user, through CodeDroid's Shell access (the user turns it on in CodeDroid > Settings > Computers; it needs Wi-Fi), for up to ${PHONE_MAX_TIMEOUT_S} s each and ${PHONE_MAX_SAVED_MB} MB with save_to. Install with install_apk; push, pull, forward and reverse need adb.`;
+
+/** The tool's full guidance, read right before calling it; [phoneShell] adds the phone's own shell. */
+const description = (phoneShell) => `
 Run an adb command against the phone attached to this computer. Pass what you would type after \`adb\`, e.g. \`install -r -g app/build/outputs/apk/debug/app-debug.apk\`, \`logcat -d -t 300 *:E\`, \`shell dumpsys activity activities\`. Runs this machine's adb, so the phone must be on it (USB or Wireless debugging): CODEDROID_SERIAL or ANDROID_SERIAL, or -s in the command, or device, picks it when several devices are; otherwise adb's own default. Relative paths start from the client's working directory; use absolute ones if adb says it has none.
 
-A phone that is not on this computer's adb runs \`shell\`, \`exec-out\`, \`logcat\` and \`uninstall\` itself, as adb's shell user, through CodeDroid's Shell access (the user turns it on in CodeDroid > Settings > Computers; it needs Wi-Fi), for up to ${PHONE_MAX_TIMEOUT_S} s each and ${PHONE_MAX_SAVED_MB} MB with save_to. Install with install_apk; push, pull, forward and reverse need adb.
-
-USEFUL:
+${phoneShell ? PHONE_SHELL_DESCRIPTION + "\n\n" : ""}USEFUL:
 - Install and start: \`install -r -g <apk>\`, \`shell am start -W -n <pkg>/<activity>\`, \`shell am force-stop <pkg>\`, \`shell pm clear <pkg>\`.
 - Logs: clear with \`logcat -c\` before acting, then \`logcat -d -t 300\`; crashes only: \`logcat -d -b crash\`; one app: \`shell pidof <pkg>\` then \`logcat -d --pid=<pid>\`.
 - Tests: \`shell am instrument -w -r <test-pkg>/androidx.test.runner.AndroidJUnitRunner\` (add \`-e class <Class>\`; set timeout_s). The reply sums up the run: counts, and each failure's stack.
@@ -361,10 +376,12 @@ RULES:
  *   cwd?: string | null,
  *   phones?: import("./phones.js").Phones,
  *   track?: (name: string, device: string | undefined, meta: object | undefined, result: object) => void,
+ *   phoneShell?: boolean,
  * }} [deps] cwd is the client's working directory: the daemon's own is whichever client started it.
  *   track is told of each command sent to a phone, which holds it for the session (session-tools.js).
+ *   phoneShell sends commands for a phone adb cannot reach to its `shell` tool ([PHONE_SHELL]).
  */
-export function createAdbTool({ run = execFileAsync, env = process.env, cwd = null, phones, track } = {}) {
+export function createAdbTool({ run = execFileAsync, env = process.env, cwd = null, phones, track, phoneShell = PHONE_SHELL } = {}) {
   /** With stdin closed: a bare `shell` would otherwise wait on it until the timeout. */
   const runChild = (file, args, opts) => {
     const running = run(file, args, opts);
@@ -385,11 +402,11 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
 
   return {
     /** Merged into the handshake instructions by buildProxyServer. */
-    instructions: INSTRUCTIONS,
+    instructions: phoneShell ? PHONE_SHELL_INSTRUCTIONS : INSTRUCTIONS,
     definition: {
       name: "adb",
       title: "Run adb",
-      description: DESCRIPTION,
+      description: description(phoneShell),
       inputSchema: {
         type: "object",
         properties: {
@@ -455,7 +472,7 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
        * have, for a phone adb cannot reach ([why] says how). Null for a command that is not the phone's.
        */
       const onPhone = async (device, why) => {
-        const routed = phones ? phoneCommand(parsed) : null;
+        const routed = phones && phoneShell ? phoneCommand(parsed) : null;
         if (!routed) return null;
         if (routed.refusal) return failure(why, routed.refusal);
         const phoneTimeoutS = Math.min(timeoutS, PHONE_MAX_TIMEOUT_S);
@@ -503,7 +520,7 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
           if (found.absent) return (await onPhone(args.device, truncate(found.problem))) ?? failure(truncate(found.problem));
           if (found.problem) return failure(truncate(found.problem));
           serial = found.serial;
-        } else if (parsed.subcommand === "logcat" && !pinned && phones?.select().length > 0) {
+        } else if (phoneShell && parsed.subcommand === "logcat" && !pinned && phones?.select().length > 0) {
           // adb's logcat waits for a device rather than failing without one, so look first.
           const { stdout } = await runAdb(["devices"], opts);
           if (!stdout.trim().split("\n").slice(1).some((line) => line.trim())) {
@@ -530,7 +547,7 @@ export function createAdbTool({ run = execFileAsync, env = process.env, cwd = nu
       } catch (e) {
         // Never let a failed adb invocation escape past the MCP boundary — the
         // model can act on "device unauthorized" text, but not on a dead session.
-        const unpinned = !pinned && !args?.device && phones?.select().length > 0;
+        const unpinned = phoneShell && !pinned && !args?.device && phones?.select().length > 0;
         if (e?.code === "ENOENT") return (unpinned && (await onPhone(undefined, ADB_MISSING))) || failure(ADB_MISSING);
         // Only the start of the output is kept anyway, so too much of it is not a failure.
         if (e?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {

@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { adbArgv, createAdbTool, MAX_OUTPUT_CHARS, phoneCommand } from "../src/adb-tool.js";
+import { adbArgv, createAdbTool, MAX_OUTPUT_CHARS, PHONE_SHELL, phoneCommand } from "../src/adb-tool.js";
 import { Phones } from "../src/phones.js";
 import { RoutingError } from "../src/proxy-core.js";
 
@@ -622,11 +622,34 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
     throw Object.assign(new Error("spawn adb ENOENT"), { code: "ENOENT" });
   });
   const meta = { "com.codedroid/session": "s1" };
+  // The phone's shell, which ships off (PHONE_SHELL); these tests turn it on.
+  const shellTool = (deps) => createAdbTool({ ...deps, phoneShell: true });
+
+  // Off, as shipped: a phone adb cannot reach gets adb's own answer, and nothing names Shell access.
+  {
+    assert.equal(PHONE_SHELL, false);
+    const { phones, requests } = makePhones(ok({ exit_code: 0, stdout: "ran", stderr: "" }));
+    // Its own runner: the shared ones count their calls for the tests below.
+    const none = makeRunner((file, args) => {
+      if (args[0] === "devices") return { stdout: "List of devices attached\n\n", stderr: "" };
+      throw Object.assign(new Error("Command failed: adb"), { code: 1, stdout: "", stderr: "adb: no devices/emulators found" });
+    });
+    const tool = createAdbTool({ run: none, env: {}, phones });
+    for (const args of [{ command: "shell id", device: "Pixel 9" }, { command: "shell id" }, { command: "logcat -d" }]) {
+      const result = await tool.handler(args, { meta });
+      assert.equal(result.isError, true, args.command);
+    }
+    const missing = await createAdbTool({ run: noAdb, env: {}, phones }).handler({ command: "shell id" });
+    assert.match(missing.content[0].text, /adb was not found/);
+    assert.equal(requests.length, 0, "nothing goes to the phone");
+    assert.doesNotMatch(tool.definition.description + tool.instructions, /Shell access|not on it/);
+    assert.match(shellTool({ env: {} }).definition.description, /Shell access/);
+  }
 
   // Named and not on adb: the phone runs it, under the session's hold.
   {
     const { phones, requests, tracked, track } = makePhones(ok({ exit_code: 0, stdout: "a\nb\n", stderr: "" }));
-    const result = await createAdbTool({ run: noDevices, env: {}, phones, track }).handler({ command: "shell ls /sdcard", device: "Pixel 9", timeout_s: 900 }, { meta });
+    const result = await shellTool({ run: noDevices, env: {}, phones, track }).handler({ command: "shell ls /sdcard", device: "Pixel 9", timeout_s: 900 }, { meta });
     assert.equal(result.isError, undefined);
     assert.equal(result.content[0].text, "a\nb");
     const { params } = requests[0].request;
@@ -639,7 +662,7 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
   // Not named: the one paired phone, once adb finds none or is not installed.
   for (const run of [noDevices, noAdb]) {
     const { phones, requests } = makePhones(ok({ exit_code: 0, stdout: "line\n", stderr: "" }));
-    const result = await createAdbTool({ run, env: {}, phones }).handler({ command: "logcat -d -s 'My Tag'" });
+    const result = await shellTool({ run, env: {}, phones }).handler({ command: "logcat -d -s 'My Tag'" });
     assert.equal(result.content[0].text, "line");
     assert.ok(!run.calls.some((c) => c.args[0] === "logcat"), "never waits on adb's logcat");
     assert.deepEqual(requests[0].request.params.arguments, { command: "logcat -d -s 'My Tag'", timeout_s: 60, tail: true, binary: false });
@@ -647,7 +670,7 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
   // A serial picked for adb, a command about adb, or no phone paired: adb's answer stands.
   for (const [env, command, count] of [[{}, "-s X shell ls", 1], [{ CODEDROID_SERIAL: "X" }, "shell ls", 1], [{}, "devices", 1], [{}, "shell ls", 0]]) {
     const { phones, requests } = makePhones(ok({ exit_code: 0, stdout: "x", stderr: "" }), count);
-    const result = await createAdbTool({ run: noAdb, env, phones }).handler({ command });
+    const result = await shellTool({ run: noAdb, env, phones }).handler({ command });
     assert.equal(result.isError, true, command);
     assert.match(result.content[0].text, /adb was not found/);
     assert.equal(requests.length, 0, command);
@@ -655,7 +678,7 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
   // What only adb can do says so, with how to get there.
   for (const [command, why] of [["install /tmp/a.apk", /install_apk/], ["forward tcp:1 tcp:2", /'forward' needs the phone on this computer's adb/], ["shell", /interactive 'shell' needs adb/]]) {
     const { phones, requests } = makePhones(ok({}));
-    const result = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command, device: "Pixel 9" });
+    const result = await shellTool({ run: noDevices, env: {}, phones }).handler({ command, device: "Pixel 9" });
     assert.equal(result.isError, true, command);
     assert.match(result.content[0].text, /not on this computer's adb[^]*USB debugging/);
     assert.match(result.content[0].text, why);
@@ -665,26 +688,26 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
   {
     const setup = { success: false, error: "needs_setup", message: "Shell access is off on this device.", hint: "Ask the user to turn on Shell access." };
     const { phones } = makePhones(refused(setup));
-    const { content: [{ text }], isError } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
+    const { content: [{ text }], isError } = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
     assert.equal(isError, true);
     assert.match(text, /not on this computer's adb[^]*USB debugging[^]*Shell access could not run it: Shell access is off[^]*turn on Shell access/);
   }
   {
     const { phones } = makePhones(refused({ success: false, error: "refused", message: "It would stop CodeDroid.", hint: "Ask the user." }));
-    const { content: [{ text }] } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell am force-stop com.codedroid.agent", device: "Pixel 9" });
+    const { content: [{ text }] } = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "shell am force-stop com.codedroid.agent", device: "Pixel 9" });
     assert.doesNotMatch(text, /USB debugging/);
     assert.match(text, /It would stop CodeDroid\.\nAsk the user\./);
   }
   {
     const { phones } = makePhones(refused({ success: false, error: "bad_args", message: "No tool named shell", hint: "Call one from tools/list." }));
-    const { content: [{ text }] } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
+    const { content: [{ text }] } = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
     assert.match(text, /too old to run shell commands without adb/);
   }
   {
     const { phones } = makePhones(() => {
       throw new RoutingError("2 phones are paired; say which with the device argument");
     }, 2);
-    const { content: [{ text }] } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id" });
+    const { content: [{ text }] } = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id" });
     assert.match(text, /no devices\/emulators found[^]*could not run it on the phone either: 2 phones are paired/);
   }
   // Sent but unanswered (a timeout, a dropped link): queued behind another, it may still run.
@@ -692,7 +715,7 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
     const { phones } = makePhones(() => {
       throw new McpError(ErrorCode.RequestTimeout, "Request timed out");
     });
-    const { content: [{ text }], isError } = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell touch /data/local/tmp/x", device: "Pixel 9" });
+    const { content: [{ text }], isError } = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "shell touch /data/local/tmp/x", device: "Pixel 9" });
     assert.equal(isError, true);
     assert.match(text, /lost the phone's answer \(MCP error -32001: Request timed out\)\. The command may or may not have run/);
     assert.doesNotMatch(text, /could not run it/);
@@ -701,10 +724,10 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
   {
     const pairing = { serial: "OLD", device: { model: "Google Pixel 9" } };
     const phones = { ...makePhones(ok({ exit_code: 0, stdout: "phone", stderr: "" })).phones, select: () => [{ pairing }] };
-    const gone = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
+    const gone = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
     assert.equal(gone.content[0].text, "phone");
     const run = makeRunner((file, args) => (args[0] === "devices" ? { stdout: "List of devices attached\nOLD device usb:1 transport_id:1\n", stderr: "" } : { stdout: "adb", stderr: "" }));
-    const there = await createAdbTool({ run, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
+    const there = await shellTool({ run, env: {}, phones }).handler({ command: "shell id", device: "Pixel 9" });
     assert.equal(there.content[0].text, "adb");
     assert.deepEqual(run.calls.at(-1).args, ["-s", "OLD", "shell", "id"]);
   }
@@ -735,13 +758,13 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
     [{ exit_code: 0, stdout: "", stderr: "" }, /^\(no output\)$/, undefined],
   ]) {
     const { phones } = makePhones(ok(body));
-    const result = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell x", device: "Pixel 9" });
+    const result = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "shell x", device: "Pixel 9" });
     assert.equal(result.isError, isError, JSON.stringify(body));
     assert.match(result.content[0].text, expected);
   }
   {
     const { phones } = makePhones(ok({ exit_code: 0, stdout: "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)\n", stderr: "" }));
-    const result = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "shell am instrument -w -r com.x.test/androidx.test.runner.AndroidJUnitRunner", device: "Pixel 9" });
+    const result = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "shell am instrument -w -r com.x.test/androidx.test.runner.AndroidJUnitRunner", device: "Pixel 9" });
     assert.match(result.content[0].text, /OK \(1 test\)/);
   }
   // save_to: the bytes, decoded; never a file from a run that failed or was cut.
@@ -749,7 +772,7 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adb-phone-"));
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]);
     const { phones, requests } = makePhones(ok({ exit_code: 0, stdout_base64: png.toString("base64"), stderr: "" }));
-    const result = await createAdbTool({ run: noDevices, env: {}, phones }).handler({ command: "exec-out screencap -p", device: "Pixel 9", save_to: path.join(dir, "s.png") });
+    const result = await shellTool({ run: noDevices, env: {}, phones }).handler({ command: "exec-out screencap -p", device: "Pixel 9", save_to: path.join(dir, "s.png") });
     assert.match(result.content[0].text, /^Saved 7 bytes to /);
     assert.deepEqual(fs.readFileSync(path.join(dir, "s.png")), png);
     assert.equal(requests[0].request.params.arguments.binary, true);
@@ -758,7 +781,7 @@ for (const [command, output] of [[am, "com.x.FooTest:.\n\nTime: 1\n\nOK (1 test)
       ["failed.bin", { exit_code: 1, stdout_base64: "AA==", stderr: "no such file" }, /no such file\nExit code 1/],
     ]) {
       const { phones: failing } = makePhones(ok(body));
-      const answer = await createAdbTool({ run: noDevices, env: {}, phones: failing }).handler({ command: "exec-out cat x", device: "Pixel 9", save_to: path.join(dir, name) });
+      const answer = await shellTool({ run: noDevices, env: {}, phones: failing }).handler({ command: "exec-out cat x", device: "Pixel 9", save_to: path.join(dir, name) });
       assert.equal(answer.isError, true, name);
       assert.match(answer.content[0].text, why);
       assert.ok(!fs.existsSync(path.join(dir, name)), name);

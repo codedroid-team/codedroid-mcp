@@ -552,40 +552,5 @@
       "readOnlyHint": false
     },
     "title": "Save tests to the device"
-  },
-  {
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "timeout_s": {
-          "default": 60,
-          "maximum": 300,
-          "type": "number"
-        },
-        "tail": {
-          "default": false,
-          "type": "boolean"
-        },
-        "binary": {
-          "default": false,
-          "type": "boolean"
-        },
-        "command": {
-          "description": "What you would type after adb shell",
-          "type": "string"
-        }
-      },
-      "required": ["command"]
-    },
-    "name": "shell",
-    "description": "Run a command in the device's shell as adb's shell user, as adb shell does, with no cable or computer adb: logcat -d, dumpsys, pm, am, settings, cmd. Returns exit_code, stdout and stderr. Needs Shell access on in CodeDroid on the device. Never streams: give logcat -d, and set timeout_s for long commands. tail keeps the end of long output; binary returns stdout as base64. Ask the user before uninstalling, clearing data or deleting files.",
-    "annotations": {
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "title": "Run a shell command",
-      "destructiveHint": true,
-      "readOnlyHint": false
-    },
-    "title": "Run a shell command"
   }
 ]}

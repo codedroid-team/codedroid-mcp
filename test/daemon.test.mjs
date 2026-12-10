@@ -105,11 +105,12 @@ try {
     "instructions must reach the client at handshake, unmodified when adb is off",
   );
   const toolsA = await a.client.listTools();
-  // The phone's "echo" and "shell" and the daemon's own codedroid_status; no adb with
-  // CODEDROID_MCP_ADB=0, but the screencast, which then goes through CodeDroid alone.
+  // The phone's "echo" and the daemon's own codedroid_status; no adb with CODEDROID_MCP_ADB=0, but
+  // the screencast, which then goes through CodeDroid alone. No phone "shell" either: Shell access
+  // is off (PHONE_SHELL) until it ships.
   assert.deepEqual(
     toolsA.tools.map((t) => t.name).sort(),
-    ["batch", "codedroid_devices", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "save_e2e_tests", "screencast", "shell"],
+    ["batch", "codedroid_devices", "codedroid_status", "echo", "install_apk", "record_start", "record_stop", "run_flow", "save_e2e_tests", "screencast"],
     "adb must not appear in tools/list when turned off",
   );
 
@@ -283,6 +284,8 @@ const armed = await startDaemon({
   pairings: () => [PAIRING],
   phoneTransportFactory: makeFakePhoneTransport,
   log: () => {},
+  // Shell access on, as it will ship, so adb can run the phone's shell (it ships off: PHONE_SHELL).
+  phoneShell: true,
   home,
 });
 

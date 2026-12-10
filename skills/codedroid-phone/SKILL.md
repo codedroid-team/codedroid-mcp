@@ -110,7 +110,6 @@ depend on each other fail with `not_found`.
 <!-- /directory:omit -->
 <!-- directory:omit -->
 | `notifications` | What the notification shade holds (it opens and closes it) |
-| `shell` | A command in the phone's shell as adb's shell user (`logcat -d`, `dumpsys`), once the user turns on Shell access in CodeDroid > Settings > Computers (Wi-Fi only). The local bridge's `adb` runs it there for you when the phone is not on adb |
 <!-- /directory:omit -->
 | `device_info` | Model, Android version, Android user, screen, locked, CodeDroid ready and signed in, and `status` and `lease`: whether it is free |
 | `claim_device`, `release_device` | Hold the phone for your job alone (`purpose`, `idle_minutes` up to 30), and let it go when done.<!-- directory:omit --> Local bridge: `device` "any" takes a free phone (below)<!-- /directory:omit --> |
@@ -120,7 +119,7 @@ depend on each other fail with `not_found`.
 | `codedroid_devices` | The phones: id, model, whether each is connected, and whether it is free (`status`) |
 <!-- directory:omit -->
 | `install_apk` | Local bridge only: install an APK from this computer, with no cable or shared network |
-| `adb` | Local bridge only: this computer's adb, when the phone is on USB or Wireless debugging; for a phone that is not, `shell`, `logcat` and `uninstall` run on the phone through its Shell access. `device` picks the phone as elsewhere; `save_to` keeps binary or very long output in a file |
+| `adb` | Local bridge only: this computer's adb, when the phone is on USB or Wireless debugging. `device` picks the phone as elsewhere; `save_to` keeps binary or very long output in a file |
 | `codedroid_status`, `codedroid_setup_phone` | Local bridge only: the pairing's state and what to fix; set the phones on adb up over USB |
 | `batch` | Local bridge only: up to 20 screen steps (`tap`, `type_text`, `wait_for`, `get_screen`...) in one call with the phone held; stops at the first failure (`stop_on_error`). For a sequence you already know, never for exploring |
 | `record_start`, `record_stop`, `run_flow` | Local bridge only: record what you do as a Maestro flow, and replay a flow with no model in the loop (below) |

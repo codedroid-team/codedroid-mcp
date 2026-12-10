@@ -28,7 +28,7 @@ read progress, or `cancel_task` to stop the task.
 | `claim_device`, `release_device` | Hold the phone for one job, so no other agent or computer acts on it, and let it go. See [Shared phones](#shared-phones-claims-and-status). |
 | `run_task`, `get_task`, `cancel_task` | Start, monitor, or cancel a task run by CodeDroid's agent. |
 | `install_apk` | Install an APK from this computer through CodeDroid's connection, with no cable or shared network. |
-| `adb` | Run local adb commands against the phone attached to this computer. For a phone that is not, `shell`, `exec-out`, `logcat` and `uninstall` run on the phone through [Shell access](#without-adb-shell-access). Turn off with `--no-adb` or `CODEDROID_MCP_ADB=0`. |
+| `adb` | Run local adb commands against the phone attached to this computer. Turn off with `--no-adb` or `CODEDROID_MCP_ADB=0`. |
 | `codedroid_devices` | List the phones (id, model, server), whether each is connected, and its status: `available`, `in_use` (who holds it) or `offline`, asked of each phone now (connecting to one with no link, for a few seconds at most). |
 | `codedroid_status` | Connect to the paired phones, report each connection, and get instructions for resolving problems. |
 | `batch` | Run up to 20 screen tool calls in one round trip with the phone held; stops at the first failure. |
@@ -277,39 +277,6 @@ What it adds to plain adb:
 To turn it off for a client, add `CODEDROID_MCP_ADB=0` to the CodeDroid MCP server's environment in
 the client's MCP settings (or `--no-adb` to its arguments). To turn it off for every client, run
 `npx -y @codedroid/mcp stop`, then start the daemon yourself with `npx -y @codedroid/mcp daemon --no-adb`.
-
-### Without adb: Shell access
-
-A phone that only reaches this computer through CodeDroid's server can still run shell commands:
-CodeDroid pairs with the phone's own Wireless debugging and runs them as adb's shell user on the
-phone. To set it up, on the phone:
-
-1. Open CodeDroid > Settings > Computers and turn on **Let computers run shell commands**.
-2. Tap **Pair with Wireless debugging**. Turn on Wireless debugging and tap **Pair device with
-   pairing code**. CodeDroid reads the code off the screen and comes back; without its accessibility
-   service on, type the code into CodeDroid's notification instead.
-
-Pairing is once. CodeDroid then grants itself the right to change secure settings through its own
-shell, so it turns Wireless debugging on when a command needs it (after a restart or a network
-change, which turn it off) and off again after 10 minutes without commands.
-
-Then the `adb` tool sends `shell`, `exec-out`, `logcat` and `uninstall` to the phone when this
-computer's adb cannot reach it: `device` names a phone that is not in `adb devices`, or adb finds
-no device (or is not installed) and one phone is paired. A serial (`-s`, `CODEDROID_SERIAL`) keeps
-it on adb. Output is the same as adb's, with these limits:
-
-- A command runs for at most 300 seconds, and `save_to` keeps at most 8 MB.
-- `install` is `install_apk`'s job. `push`, `pull`, `forward`, `reverse` and the rest need adb.
-- Commands that would stop CodeDroid, turn off its accessibility, adb or Wi-Fi, or reboot are refused.
-- Wireless debugging needs Wi-Fi, and Android asks on the phone once per network whether to allow
-  it (tick **Always allow on this network**). Android forgets a pairing unused for 7 days. The error
-  says which, and what the user can do.
-- A notification shows while commands run, with the last one and **Turn off**.
-- The switch is the kill switch: turning it off stops a running command and turns off Wireless
-  debugging that CodeDroid turned on.
-
-Without the `adb` tool (`--no-adb`, or CodeDroid's hosted server), the phone's own `shell` tool is
-in the tool list instead.
 
 ## MCP configuration
 
