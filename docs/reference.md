@@ -285,8 +285,13 @@ CodeDroid pairs with the phone's own Wireless debugging and runs them as adb's s
 phone. To set it up, on the phone:
 
 1. Open CodeDroid > Settings > Computers and turn on **Let computers run shell commands**.
-2. Tap **Pair with Wireless debugging**. Turn on Wireless debugging, tap **Pair device with pairing
-   code**, and type the code into CodeDroid's notification.
+2. Tap **Pair with Wireless debugging**. Turn on Wireless debugging and tap **Pair device with
+   pairing code**. CodeDroid reads the code off the screen and comes back; without its accessibility
+   service on, type the code into CodeDroid's notification instead.
+
+Pairing is once. CodeDroid then grants itself the right to change secure settings through its own
+shell, so it turns Wireless debugging on when a command needs it (after a restart or a network
+change, which turn it off) and off again after 10 minutes without commands.
 
 Then the `adb` tool sends `shell`, `exec-out`, `logcat` and `uninstall` to the phone when this
 computer's adb cannot reach it: `device` names a phone that is not in `adb devices`, or adb finds
@@ -296,9 +301,12 @@ it on adb. Output is the same as adb's, with these limits:
 - A command runs for at most 300 seconds, and `save_to` keeps at most 8 MB.
 - `install` is `install_apk`'s job. `push`, `pull`, `forward`, `reverse` and the rest need adb.
 - Commands that would stop CodeDroid, turn off its accessibility, adb or Wi-Fi, or reboot are refused.
-- Wireless debugging needs Wi-Fi. Android turns it off when the phone restarts or changes network,
-  and forgets a pairing unused for 7 days. The error says which, and what the user can do.
-- The switch is the kill switch: turning it off stops a running command.
+- Wireless debugging needs Wi-Fi, and Android asks on the phone once per network whether to allow
+  it (tick **Always allow on this network**). Android forgets a pairing unused for 7 days. The error
+  says which, and what the user can do.
+- A notification shows while commands run, with the last one and **Turn off**.
+- The switch is the kill switch: turning it off stops a running command and turns off Wireless
+  debugging that CodeDroid turned on.
 
 Without the `adb` tool (`--no-adb`, or CodeDroid's hosted server), the phone's own `shell` tool is
 in the tool list instead.
