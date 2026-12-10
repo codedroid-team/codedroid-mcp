@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="https://www.codedroid.com/mcp">Docs</a> ·
   <a href="docs/reference.md#tools">Tools</a> ·
   <a href="docs/reference.md#skills">Skills</a> ·
   <a href="docs/reference.md#cli-reference">CLI</a> ·
@@ -29,11 +30,10 @@ npx -y @codedroid/mcp setup
 
 Restart your coding agent and ask it:
 
-> Open Settings on my phone and turn on dark mode.
->
-> Install the debug build, sign in with the test account and screenshot the home screen.
->
-> Test the checkout flow end to end and report with a screenshot per case.
+> Test the changes on this branch on my phone and fix anything that breaks.
+
+More to try, for your app, your business and your day:
+[example prompts](https://www.codedroid.com/mcp/prompts).
 
 `setup` adds CodeDroid to the coding agents on your computer, signs you in with Google and connects
 your phones. A phone plugged in over USB gets the
