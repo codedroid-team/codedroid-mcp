@@ -20,6 +20,8 @@ import { CastSource } from "./cast-source.js";
 import { VERSION } from "./version.js";
 
 const START_TIMEOUT_MS = 30_000;
+/** The first CodeDroid release with the cast tools. */
+const FIRST_CAST_VERSION = "0.1.1420";
 const CALL_TIMEOUT_MS = 15_000;
 /** A gesture the phone takes: at most this many points (cast_input). */
 const MAX_POINTS = 200;
@@ -90,6 +92,7 @@ export class RelaySource extends CastSource {
     this._open = open;
     this._label = label;
     this._client = null;
+    this._appVersion = null;
     this._castId = null;
     this._acked = 0;
     this._ackPending = false;
@@ -120,6 +123,7 @@ export class RelaySource extends CastSource {
         throw new Error("The screencast was stopped while it started.");
       }
       this._client = client;
+      this._appVersion = client.getServerVersion()?.version ?? null;
       this._liveness = setInterval(() => this._checkAlive(), this._timing.checkMs);
       this._liveness.unref?.();
       const answer = await this._call("cast_start", {
@@ -154,8 +158,10 @@ export class RelaySource extends CastSource {
     const parsed = refusalOf(result);
     if (!result.isError) return parsed;
     if (parsed.error === "bad_args" && /No tool named/.test(parsed.message ?? "")) {
+      const version = this._appVersion ? ` (${this._appVersion})` : "";
       const error = new Error(
-        `CodeDroid on ${this._label} is older than screencasts through CodeDroid: update it on the phone, ` +
+        `CodeDroid on ${this._label}${version} is older than screencasts through CodeDroid, which need ${FIRST_CAST_VERSION} or later: ` +
+          "open CodeDroid on the phone and install its update (a dev build: install a newer one), " +
           "or connect the phone to this computer's adb (USB or Wireless debugging).",
       );
       error.code = "outdated";
