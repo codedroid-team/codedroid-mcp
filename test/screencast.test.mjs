@@ -852,6 +852,23 @@ async function switchingCasts() {
     assert.deepEqual(stopSaid.at(-1), { type: "ended", reason: "Stopped on the phone" });
     assert.equal(switchHub.status().length, 0);
 
+    // Unplugged with a CodeDroid too old to cast: the page says so at once, not "continuing" until the window ends.
+    await switchTool.handler({ action: "stop" });
+    samsungLine = SAMSUNG;
+    phone = fakeCodeDroid({ tools: false });
+    const oldApp = await switchTool.handler({ device: "samsung" });
+    const oldViewer = open(/https?:\/\/\S+/.exec(oldApp.content[0].text)[0]);
+    const oldSaid = [];
+    oldViewer.on("message", (data, isBinary) => isBinary || oldSaid.push(JSON.parse(data)));
+    await waitFor(() => oldSaid.length, "the hello");
+    const oldGone = closed(oldViewer);
+    samsungLine = "";
+    servers.get("R5CT1").close();
+    await waitFor(() => oldSaid.filter((m) => m.type === "reconnecting").length === 2, "the refusal said");
+    assert.match(oldSaid.filter((m) => m.type === "reconnecting")[1].message, /^The phone left adb\. CodeDroid on Samsung SM-S921U \(dev-s24\) is older than screencasts through CodeDroid: .* The stream continues here once it is on adb again\.$/);
+    await oldGone;
+    assert.match(oldSaid.at(-1).reason, /^The stream from R5CT1 ended\. CodeDroid on Samsung SM-S921U \(dev-s24\) is older than screencasts/);
+
     // Stopped by its serial while off adb (Ctrl+C in the command that started it): it still stops.
     samsungLine = SAMSUNG;
     phone = fakeCodeDroid();

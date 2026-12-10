@@ -687,6 +687,16 @@ export class ScreencastHub {
         lastError = e;
         // A refusal from the phone (an old CodeDroid, a computer it stopped) stands: wait for adb instead.
         if (target?.kind === "phone" && (e.refusal || e instanceof PhoneDeniedError)) relayRefused = e;
+        // The page says what stands in the way as soon as it is known, not "continuing" for a minute.
+        if (target?.kind === "phone" && !cast.done && cast.recovering) {
+          const left = leftAdb ? "The phone left adb. " : "";
+          const message = relayRefused === e ? `${left}${sentence(e.message)} The stream continues here once it is on adb again.` : `${left}Not through CodeDroid yet: ${sentence(e.message)} Still trying.`;
+          if (message !== cast.recovering.message) {
+            cast.recovering.message = message;
+            this._log(`Screencast of ${cast.label}: ${message}`);
+            this._tell(cast, { type: "reconnecting", message });
+          }
+        }
       }
       if (cast.done || !cast.recovering) return;
       if (Date.now() >= deadline) break;
