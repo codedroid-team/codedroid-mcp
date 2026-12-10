@@ -20,7 +20,7 @@ import { pad, timeAgo } from "./terminal.js";
 import { VERSION } from "./version.js";
 
 const PLAY_URL = "https://play.google.com/store/apps/details?id=com.codedroid.agent";
-const DOCS_URL = "https://github.com/codedroid-team/codedroid-mcp#usage";
+const DOCS_URL = "https://github.com/codedroid-ai/codedroid-mcp#usage";
 const SETUP_CMD = "npx -y @codedroid/mcp setup";
 const LOGIN_CMD = "npx -y @codedroid/mcp login";
 

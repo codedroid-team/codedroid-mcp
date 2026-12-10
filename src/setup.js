@@ -28,7 +28,7 @@ import { compareVersions } from "./update-check.js";
 import { VERSION } from "./version.js";
 
 const PACKAGE = "@codedroid/mcp";
-const REPO = "codedroid-team/codedroid-mcp";
+const REPO = "codedroid-ai/codedroid-mcp";
 const PLUGIN = "codedroid@codedroid";
 const MARKETPLACE = "codedroid";
 const PACKAGE_ROOT = fileURLToPath(new URL("../", import.meta.url));

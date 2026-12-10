@@ -1,14 +1,14 @@
 {
   "name": "codedroid",
   "displayName": "CodeDroid",
-  "version": "0.1.48",
+  "version": "0.1.49",
   "description": "CodeDroid lets Claude test the Android app you are building on your own phone. Its tools act only while a debug build of your app is in front (or a permission prompt, installer screen or system dialog), and refuse in every other app. It has no free-text task tool. Requires the CodeDroid app from Google Play.",
   "author": {
     "name": "CodeDroid",
     "url": "https://www.codedroid.com"
   },
-  "homepage": "https://github.com/codedroid-team/codedroid-mcp/tree/main/claude-plugin",
-  "repository": "https://github.com/codedroid-team/codedroid-mcp",
+  "homepage": "https://github.com/codedroid-ai/codedroid-mcp/tree/main/claude-plugin",
+  "repository": "https://github.com/codedroid-ai/codedroid-mcp",
   "license": "MIT",
   "keywords": [
     "android",
@@ -18,6 +18,6 @@
     "adb"
   ],
   "icon": "./assets/icon.png",
-  "documentationUrl": "https://github.com/codedroid-team/codedroid-mcp/blob/main/claude-plugin/README.md",
+  "documentationUrl": "https://github.com/codedroid-ai/codedroid-mcp/blob/main/claude-plugin/README.md",
   "privacyPolicyUrl": "https://www.codedroid.com/privacy"
 }

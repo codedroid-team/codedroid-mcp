@@ -1,14 +1,14 @@
 {
   "name": "codedroid",
   "displayName": "CodeDroid",
-  "version": "0.1.48",
+  "version": "0.1.49",
   "description": "Your Android phone, through CodeDroid: read the screen, tap and type, hand CodeDroid a whole task, run adb, and verify app changes on the device.",
   "author": {
     "name": "CodeDroid",
     "url": "https://play.google.com/store/apps/details?id=com.codedroid.agent"
   },
   "homepage": "https://play.google.com/store/apps/details?id=com.codedroid.agent",
-  "repository": "https://github.com/codedroid-team/codedroid-mcp",
+  "repository": "https://github.com/codedroid-ai/codedroid-mcp",
   "license": "MIT",
   "keywords": [
     "android",
@@ -18,8 +18,8 @@
     "device"
   ],
   "icon": "./assets/icon.png",
-  "documentationUrl": "https://github.com/codedroid-team/codedroid-mcp/blob/main/docs/reference.md",
-  "supportUrl": "https://github.com/codedroid-team/codedroid-mcp/issues",
+  "documentationUrl": "https://github.com/codedroid-ai/codedroid-mcp/blob/main/docs/reference.md",
+  "supportUrl": "https://github.com/codedroid-ai/codedroid-mcp/issues",
   "termsOfServiceUrl": "https://www.codedroid.com/terms",
   "privacyPolicyUrl": "https://www.codedroid.com/privacy"
 }

@@ -155,7 +155,7 @@ try {
 
   // ── Claude Code: installs the plugin, unless it or a standalone server is there ──
   {
-    const install = "claude plugin install codedroid --marketplace codedroid-team/codedroid-mcp";
+    const install = "claude plugin install codedroid --marketplace codedroid-ai/codedroid-mcp";
     const claude = (answers) => {
       const fake = fakeRun(answers);
       const client = clients({ home: newHome(), env: {}, run: fake.run }).find((c) => c.id === "claude-code");
@@ -198,12 +198,12 @@ try {
     const codexHome = path.join(home, "codex-home");
     fs.mkdirSync(codexHome);
     const fake = fakeRun({
-      "codex plugin marketplace add codedroid-team/codedroid-mcp": { ok: true },
+      "codex plugin marketplace add codedroid-ai/codedroid-mcp": { ok: true },
       "codex plugin add codedroid@codedroid": { ok: true },
     });
     const codex = clients({ home, env: { CODEX_HOME: codexHome }, run: fake.run }).find((c) => c.id === "codex");
     assert.equal(codex.setup().status, "added");
-    assert.deepEqual(fake.calls, ["codex plugin marketplace add codedroid-team/codedroid-mcp", "codex plugin add codedroid@codedroid"]);
+    assert.deepEqual(fake.calls, ["codex plugin marketplace add codedroid-ai/codedroid-mcp", "codex plugin add codedroid@codedroid"]);
 
     fs.writeFileSync(path.join(codexHome, "config.toml"), '[plugins."codedroid@codedroid"]\nenabled = true\n');
     assert.equal(codex.setup().status, "present");
@@ -268,7 +268,7 @@ try {
     const file = path.join(home, ".claude", "plugins", "known_marketplaces.json");
     assert.equal(enableClaudeAutoUpdate(home), false, "no Claude Code here: nothing to write");
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ codedroid: { source: { source: "github", repo: "codedroid-team/codedroid-mcp" }, installLocation: "/x" } }, null, 2) + "\n");
+    fs.writeFileSync(file, JSON.stringify({ codedroid: { source: { source: "github", repo: "codedroid-ai/codedroid-mcp" }, installLocation: "/x" } }, null, 2) + "\n");
     assert.equal(enableClaudeAutoUpdate(home), true);
     assert.equal(readJson(file).codedroid.autoUpdate, true);
     assert.equal(readJson(file).codedroid.installLocation, "/x", "the rest of the entry stays");
@@ -290,7 +290,7 @@ try {
     assert.equal(claude(listing(VERSION)).setup().detail, `has the CodeDroid plugin ${VERSION}, auto-update off`);
     // A fresh install turns it on too, once claude has recorded the marketplace.
     fs.writeFileSync(file, JSON.stringify({ codedroid: { source: {} } }));
-    const install = "claude plugin install codedroid --marketplace codedroid-team/codedroid-mcp";
+    const install = "claude plugin install codedroid --marketplace codedroid-ai/codedroid-mcp";
     assert.deepEqual(claude({ "claude plugin list --json": { ok: true, stdout: "[]" }, [install]: { ok: true } }).setup(), { status: "added", detail: "installed the CodeDroid plugin, auto-update on" });
     assert.equal(readJson(file).codedroid.autoUpdate, true);
   }

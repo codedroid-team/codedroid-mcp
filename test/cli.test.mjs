@@ -33,7 +33,7 @@ const askStep = (n) =>
   `        /app-e2e                          test an app end to end on the phone, with a report of what passed\n` +
   `        npx -y @codedroid/mcp screencast  watch the phone's screen live while the agent works\n` +
   `        npx -y @codedroid/mcp doctor      check Node, adb, the sign-in, the daemon and every client\n` +
-  `\n   Docs: https://github.com/codedroid-team/codedroid-mcp#usage\n`;
+  `\n   Docs: https://github.com/codedroid-ai/codedroid-mcp#usage\n`;
 const COMPLETE = "└  ✔ Setup complete\n\n   Next steps\n";
 const UNFINISHED = "└  ▲ Setup finished: something above needs fixing\n\n   Next steps\n";
 
