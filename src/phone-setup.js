@@ -61,9 +61,9 @@ am start --user current -n $P/.MainActivity >/dev/null 2>&1
 
 /** What adb's install failures mean for the user, as install.sh says them. */
 const INSTALL_FAILURES = [
-  [/INSTALL_FAILED_UPDATE_INCOMPATIBLE/, "A different build of CodeDroid is already on the phone. Uninstall it there, then run this again."],
-  [/INSTALL_FAILED_USER_RESTRICTED/, 'The phone blocked installing over USB. Turn on "Install via USB" in Developer options, then run this again.'],
-  [/INSTALL_FAILED_INSUFFICIENT_STORAGE/, "The phone is out of storage. Free some, then run this again."],
+  [/INSTALL_FAILED_UPDATE_INCOMPATIBLE/, "A different build of CodeDroid is already on the device. Uninstall it there, then run this again."],
+  [/INSTALL_FAILED_USER_RESTRICTED/, 'The device blocked installing over USB. Turn on "Install via USB" in Developer options, then run this again.'],
+  [/INSTALL_FAILED_INSUFFICIENT_STORAGE/, "The device is out of storage. Free some, then run this again."],
 ];
 
 /**
@@ -97,18 +97,18 @@ export function parseDevices(output) {
 
 /** Why a device adb lists as [state] can't be set up, or null when it can. */
 function stateProblem(state) {
-  if (state === "unauthorized") return "Accept the USB debugging prompt on the phone, then run this again.";
+  if (state === "unauthorized") return "Accept the USB debugging prompt on the device, then run this again.";
   if (state.startsWith("no permissions")) {
-    return "adb has no permission to use the phone. On Linux, add its udev rules (https://developer.android.com/studio/run/device), then run this again.";
+    return "adb has no permission to use the device. On Linux, add its udev rules (https://developer.android.com/studio/run/device), then run this again.";
   }
-  if (state.split(/\s/)[0] !== "device") return `The phone is ${state.split(/\s/)[0]} on adb: reconnect it, then run this again.`;
+  if (state.split(/\s/)[0] !== "device") return `The device is ${state.split(/\s/)[0]} on adb: reconnect it, then run this again.`;
   return null;
 }
 
 /** What a thrown adb call means for the user. */
 function adbFailure(e) {
   return e?.code === "ENOENT"
-    ? "adb is not installed, so the phone can't be set up over USB. Get it: https://developer.android.com/tools/releases/platform-tools"
+    ? "adb is not installed, so a device can't be set up over USB. Get it: https://developer.android.com/tools/releases/platform-tools"
     : `adb failed: ${e.message}`;
 }
 
@@ -117,7 +117,7 @@ function wantedDevices(devicesOutput, env, serial) {
   const attached = parseDevices(devicesOutput);
   const wanted = serial || env.CODEDROID_SERIAL || env.ANDROID_SERIAL;
   const candidates = wanted ? attached.filter(([s]) => s === wanted) : attached;
-  if (!candidates.length) return { problem: wanted ? `${wanted} is not on adb.` : "No phone is on adb." };
+  if (!candidates.length) return { problem: wanted ? `${wanted} is not on adb.` : "No device is on adb." };
   return { candidates };
 }
 
@@ -237,12 +237,12 @@ export async function setUpPhone({
     const user = currentUser(await shell("am get-current-user"));
     const query = async (uri) => parseProviderRow(await shell(`content query --user ${user} --uri content://${APP}/${uri}`));
     if (!/^package:/m.test(await shell(`pm path --user ${user} ${APP}`))) {
-      const model = (await shell("getprop ro.product.model")).trim() || "the phone";
+      const model = (await shell("getprop ro.product.model")).trim() || "the device";
       if (!(await confirmInstall(model))) return { status: "not-installed", detail: `CodeDroid is not on ${model}.`, model };
       const download = apk ?? apkDownload({ fetch, tmpdir, log });
       try {
         const file = await download.get();
-        log("Installing CodeDroid on the phone. If it offers to scan the app, accept.");
+        log("Installing CodeDroid on the device. If it offers to scan the app, accept.");
         const out = await adb(["install", "-r", file], { serial, timeout: INSTALL_TIMEOUT_MS });
         if (!/^Success/m.test(out)) {
           const known = INSTALL_FAILURES.find(([pattern]) => pattern.test(out));
@@ -258,7 +258,7 @@ export async function setUpPhone({
       await turnOn();
       status = await poll(() => query("device/status"), (s) => s?.accessibility, 10_000, pollMs);
       if (!status?.accessibility) {
-        return { status: "failed", detail: "CodeDroid's Accessibility did not turn on. Open CodeDroid on the phone and turn it on there, then run this again." };
+        return { status: "failed", detail: "CodeDroid's Accessibility did not turn on. Open CodeDroid on the device and turn it on there, then run this again." };
       }
     }
 
@@ -268,7 +268,7 @@ export async function setUpPhone({
     let viaAccount = !!account && account.server === phoneServer;
     const onAccount = (devices) => devices.some((d) => String(d.id) === String(status.deviceId));
     if (viaAccount && onAccount(account.devices ?? [])) {
-      return { status: "already-paired", detail: "The phone is on your account.", host: accountHost(account, { id: status.deviceId, model: status.metadata?.model_name ?? null }) };
+      return { status: "already-paired", detail: "The device is on your account.", host: accountHost(account, { id: status.deviceId, model: status.metadata?.model_name ?? null }) };
     }
 
     // Who the phone is signed in as, from the app: signed out, this account, or another. An app
@@ -277,22 +277,22 @@ export async function setUpPhone({
       const who = await query("mcp/signin");
       if (!who || /^Unknown endpoint/.test(who.error ?? "")) viaAccount = false;
       else if (who.error === "already_signed_in" && who.email && account.email && who.email !== account.email) {
-        log(`The phone is signed in as ${who.email}, not ${account.email}: pairing instead.`);
+        log(`The device is signed in as ${who.email}, not ${account.email}: pairing instead.`);
         viaAccount = false;
       } else if (who.error === "no_code" || status.signedIn === false) {
         try {
           const code = await mintCode(account, { fetch, home });
           const signedIn = await query(`mcp/signin?code=${encodeURIComponent(code)}`);
           if (signedIn?.ok) {
-            log(`Signed the phone in to CodeDroid as ${signedIn.email ?? account.email ?? "your account"}.`);
+            log(`Signed the device in to CodeDroid as ${signedIn.email ?? account.email ?? "your account"}.`);
             status = { ...status, signedIn: true };
           } else if (signedIn?.error === "already_signed_in") {
             status = { ...status, signedIn: true };
           } else {
-            log(`The phone could not be signed in from here (${signedIn?.error ?? "no answer"}); sign in on the phone instead.`);
+            log(`The device could not be signed in from here (${signedIn?.error ?? "no answer"}); sign in on the device instead.`);
           }
         } catch (e) {
-          log(`The phone could not be signed in from here (${e.message}); sign in on the phone instead.`);
+          log(`The device could not be signed in from here (${e.message}); sign in on the device instead.`);
         }
       }
     }
@@ -303,16 +303,16 @@ export async function setUpPhone({
     if (!viaAccount) {
       const existing = readPairings({ home }).find((h) => h.device?.id && h.device.id === status.deviceId);
       if (existing && (!Array.isArray(status.computers) || status.computers.includes(existing.host_id))) {
-        return { status: "already-paired", detail: "This computer is already paired with the phone.", host: existing };
+        return { status: "already-paired", detail: "This computer is already paired with the device.", host: existing };
       }
-      if (existing) log("The phone no longer allows this computer. Pairing again.");
+      if (existing) log("The device no longer allows this computer. Pairing again.");
     }
 
     // An app from before mcp/pairing says nothing of signing in: the pairing itself will.
     if (status.signedIn === false) {
-      if (signInWaitMs <= 0) return { status: "signed-out", detail: "Sign in to CodeDroid on the phone, then try again." };
+      if (signInWaitMs <= 0) return { status: "signed-out", detail: "Sign in to CodeDroid on the device, then try again." };
       await shell(`am start --user current -n ${APP}/.MainActivity`);
-      log("On the phone, tap send in CodeDroid, then sign in with Google. Waiting...");
+      log("On the device, tap send in CodeDroid, then sign in with Google. Waiting...");
     }
     const deadline = Date.now() + signInWaitMs;
 
@@ -332,15 +332,15 @@ export async function setUpPhone({
           const device = devices.find((d) => String(d.id) === String(status.deviceId));
           return {
             status: "paired",
-            detail: `${device.model ?? "The phone"} is on your account: this computer reaches it with nothing to pair.`,
+            detail: `${device.model ?? "The device"} is on your account: this computer reaches it with nothing to pair.`,
             host: accountHost(account, device),
           };
         }
         if (Date.now() >= until) {
           const now = await query("device/status");
           return now?.signedIn === false
-            ? { status: "signed-out", detail: "Sign in to CodeDroid on the phone, then try again." }
-            : { status: "failed", detail: "The phone is signed in but has not registered with CodeDroid's server yet. Check that it is online and open CodeDroid on it, then run this again." };
+            ? { status: "signed-out", detail: "Sign in to CodeDroid on the device, then try again." }
+            : { status: "failed", detail: "The device is signed in but has not registered with CodeDroid's server yet. Check that it is online and open CodeDroid on it, then run this again." };
         }
         await sleep(pollMs);
       }
@@ -349,7 +349,7 @@ export async function setUpPhone({
       const answer = await query("mcp/pairing");
       if (answer?.code) {
         const host = await pair(answer.code, { server: status.server ?? DEFAULT_SERVER, fetch, home });
-        return { status: "paired", detail: `Paired with ${host.device?.model ?? "the phone"}.`, host };
+        return { status: "paired", detail: `Paired with ${host.device?.model ?? "the device"}.`, host };
       }
       const error = answer?.error ?? "no answer";
       if (/^Unknown endpoint/.test(error)) {
@@ -361,7 +361,7 @@ export async function setUpPhone({
       else if (error !== "signed_out" && !/not registered/i.test(error)) return { status: "failed", detail: `CodeDroid could not make a pairing code: ${error}` };
       if (Date.now() >= deadline) {
         return error === "signed_out"
-          ? { status: "signed-out", detail: "Sign in to CodeDroid on the phone, then try again." }
+          ? { status: "signed-out", detail: "Sign in to CodeDroid on the device, then try again." }
           : { status: "failed", detail: `CodeDroid could not make a pairing code: ${error}` };
       }
       await sleep(pollMs);
@@ -484,20 +484,20 @@ export async function setUpAdbPhones({ serial = null, adb = adbRunner(), env = p
 }
 
 const TOOL_DESCRIPTION =
-  "Set up CodeDroid on the Android phones plugged into this computer (USB or Wireless debugging), every device " +
+  "Set up CodeDroid on the Android devices plugged into this computer (USB or Wireless debugging), every device " +
   "on adb at once, or the one `serial` names, with no code to type: installs the app from get.codedroid.com where " +
-  "it is missing (only with install: true), turns on its Accessibility and keyboard over adb, signs each phone in " +
+  "it is missing (only with install: true), turns on its Accessibility and keyboard over adb, signs each device in " +
   "with this computer's account (or waits for the user to sign in on it), and pairs. Call it when codedroid_status " +
-  "says this computer is not paired, or the user asks to set up the phones or tablets on this computer. If " +
-  "CodeDroid is not on a phone yet, it says so: ask the user before calling again with install: true. A long setup " +
+  "says this computer is not paired, or the user asks to set up the devices or tablets on this computer. If " +
+  "CodeDroid is not on a device yet, it says so: ask the user before calling again with install: true. A long setup " +
   'answers "still working": call it again to keep waiting. Then call codedroid_status.';
 
 // What the agent does next, by how setup ended: [phones] ended so, [named] when there were several.
 const NEXT = {
-  paired: (phones, named) => `Ask the user to tap Allow on ${named ? "each phone" : "the phone"} if CodeDroid asks, then call codedroid_status.`,
+  paired: (phones, named) => `Ask the user to tap Allow on ${named ? "each device" : "the device"} if CodeDroid asks, then call codedroid_status.`,
   "already-paired": () => "Call codedroid_status to connect.",
   "signed-out": (phones, named) =>
-    `Ask the user to sign in to CodeDroid on ${named ? phones.map((p) => p.label).join(", ") : "the phone"} (tap send, then sign in with Google), then call this again.`,
+    `Ask the user to sign in to CodeDroid on ${named ? phones.map((p) => p.label).join(", ") : "the device"} (tap send, then sign in with Google), then call this again.`,
   "not-installed": (phones, named) =>
     `Ask the user whether to install CodeDroid on ${named ? phones.map((p) => p.label).join(", ") : "it"}. If they agree, call this again with install: true.`,
   "no-phone": () => `Ask the user to fix that, then call this again. Or they sign this computer in: ${LOGIN_STEP}`,
@@ -536,22 +536,22 @@ export function createSetupPhoneTool({
   return {
     definition: {
       name: "codedroid_setup_phone",
-      title: "Set up the phones over USB",
+      title: "Set up the devices over USB",
       description: TOOL_DESCRIPTION,
       inputSchema: {
         type: "object",
         properties: {
           install: { type: "boolean", description: "Install CodeDroid if it is missing. Only once the user has agreed." },
-          serial: { type: "string", description: "adb serial of the one phone to set up (adb devices); without it, every device on adb" },
+          serial: { type: "string", description: "adb serial of the one device to set up (adb devices); without it, every device on adb" },
         },
       },
-      annotations: { title: "Set up the phones over USB", readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      annotations: { title: "Set up the devices over USB", readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     },
     async handler({ install = false, serial } = {}) {
       let job = jobs.get("setup");
       const sameSerial = !serial || job?.serial === serial;
       if (job && job.finishedAt === undefined && !sameSerial) {
-        const text = `Setting up ${job.serial ?? "the phones on adb"} already. Call this again once that is done.`;
+        const text = `Setting up ${job.serial ?? "the devices on adb"} already. Call this again once that is done.`;
         return { content: [{ type: "text", text }], isError: true };
       }
       if (job?.finishedAt !== undefined && (!sameSerial || now() - job.finishedAt > keepMs)) job = null;

@@ -116,12 +116,12 @@ try {
     "adb's own lines, as a first run prints them, are not devices",
   );
   assert.deepEqual(pickPhone("List of devices attached\nemulator-5554\tdevice product:sdk model:Pixel transport_id:1\n", {}), { serial: "emulator-5554" });
-  assert.match(pickPhone("List of devices attached\n\n", {}).problem, /No phone/);
+  assert.match(pickPhone("List of devices attached\n\n", {}).problem, /No device/);
   assert.match(pickPhone(`${DEVICES}SERIAL2\tdevice\n`, {}).problem, /CODEDROID_SERIAL/);
   assert.deepEqual(pickPhone(`${DEVICES}SERIAL2\tdevice\n`, { CODEDROID_SERIAL: "SERIAL2" }), { serial: "SERIAL2" });
   assert.match(pickPhone("List of devices attached\nSERIAL1\tunauthorized\n", {}).problem, /Accept the USB debugging prompt/);
   assert.match(pickPhone("List of devices attached\nSERIAL1\tno permissions (missing udev rules? user is in the plugdev group); see [http://developer.android.com/tools/device.html]\n", {}).problem, /udev rules/);
-  assert.match(pickPhone("List of devices attached\r\nSERIAL1\toffline\r\n", {}).problem, /The phone is offline on adb/, "CRLF from older adb");
+  assert.match(pickPhone("List of devices attached\r\nSERIAL1\toffline\r\n", {}).problem, /The device is offline on adb/, "CRLF from older adb");
   assert.deepEqual(pickPhone(`${DEVICES}SERIAL2\tdevice\n`, {}, "SERIAL2"), { serial: "SERIAL2" }, "the tool's serial picks among several");
   assert.equal(parseProviderRow('Row: 0 result={"code":"ABCD-EFGH"}\n').code, "ABCD-EFGH");
   assert.equal(parseProviderRow("Error while accessing provider:com.codedroid.agent\n"), null);
@@ -141,7 +141,7 @@ try {
         ["TAB1", "Galaxy Tab S9 (TAB1)", false, null],
         ["TAB2", "Galaxy Tab S9 (TAB2)", true, null],
         ["TAB3", "Lenovo Tab P12", false, null],
-        ["TAB4", "TAB4", null, "Accept the USB debugging prompt on the phone, then run this again."],
+        ["TAB4", "TAB4", null, "Accept the USB debugging prompt on the device, then run this again."],
       ],
       "the same model is told apart by serial; an unauthorized device says what to do",
     );
@@ -149,13 +149,13 @@ try {
       "  Galaxy Tab S9 (TAB1): CodeDroid not installed",
       "  Galaxy Tab S9 (TAB2): CodeDroid installed",
       "  Lenovo Tab P12 (TAB3): CodeDroid not installed",
-      "  TAB4: Accept the USB debugging prompt on the phone, then run this again.",
+      "  TAB4: Accept the USB debugging prompt on the device, then run this again.",
     ]);
     assert.ok(!fleet.calls.some(([serial]) => serial === "TAB4"), "an unauthorized device is not asked anything");
     assert.deepEqual((await findPhones({ adb: fleet.adb, env: { CODEDROID_SERIAL: "TAB3" } })).phones.map((p) => p.serial), ["TAB3"], "CODEDROID_SERIAL picks one");
     assert.deepEqual((await findPhones({ adb: fleet.adb, env: {}, serial: "TAB2" })).phones.map((p) => p.serial), ["TAB2"], "so does serial");
     assert.match((await findPhones({ adb: fleet.adb, env: {}, serial: "NOPE" })).problem, /NOPE is not on adb/);
-    assert.match((await findPhones({ adb: async () => "List of devices attached\n\n", env: {} })).problem, /No phone is on adb/);
+    assert.match((await findPhones({ adb: async () => "List of devices attached\n\n", env: {} })).problem, /No device is on adb/);
     const missing = Object.assign(new Error("spawn adb ENOENT"), { code: "ENOENT" });
     assert.match((await findPhones({ adb: async () => Promise.reject(missing), env: {} })).problem, /adb is not installed/);
   }
@@ -205,7 +205,7 @@ try {
     assert.deepEqual(tabs.map((t) => t.signedInWith.length), [1, 1, 1], "each tablet gets a code of its own");
     assert.equal(together, 3, "the tablets are set up side by side");
     assert.equal(lists, 1, "they share one look at the account's phones");
-    assert.ok(log.includes("Galaxy Tab S9 (TAB1): Installing CodeDroid on the phone. If it offers to scan the app, accept."), "lines name their device");
+    assert.ok(log.includes("Galaxy Tab S9 (TAB1): Installing CodeDroid on the device. If it offers to scan the app, accept."), "lines name their device");
     assert.ok(log.some((l) => /^Downloading CodeDroid 1\.2\.3/.test(l)), "the shared download is said once, for all");
     assert.deepEqual(fs.readdirSync(root).filter((name) => name.startsWith("codedroid-")), [], "the download is deleted");
     assert.deepEqual(readHosts({ home }), [], "no pairing was written");
@@ -459,7 +459,7 @@ try {
     assert.equal(result.isError, false);
     result = await tool.handler({ install: true });
     assert.equal(started, 1, "a second call joins the setup under way");
-    finish(one({ status: "signed-out", detail: "Sign in to CodeDroid on the phone, then try again." }));
+    finish(one({ status: "signed-out", detail: "Sign in to CodeDroid on the device, then try again." }));
     result = await tool.handler({});
     assert.match(result.content[0].text, /Ask the user to sign in/);
     assert.equal(jobs.size, 0, "a finished job is gone once reported");
@@ -475,13 +475,13 @@ try {
       setUp: () => (started++, new Promise((resolve) => (finish = resolve))),
     });
     await tool.handler({});
-    finish(one({ status: "signed-out", detail: "Sign in to CodeDroid on the phone, then try again." }));
+    finish(one({ status: "signed-out", detail: "Sign in to CodeDroid on the device, then try again." }));
     await new Promise((resolve) => setImmediate(resolve));
     clock = 5_000;
     result = await tool.handler({});
     assert.equal(started, 2, "a stale result starts a new setup");
     assert.match(result.content[0].text, /Still working/);
-    finish(one({ status: "signed-out", detail: "Sign in to CodeDroid on the phone, then try again." }));
+    finish(one({ status: "signed-out", detail: "Sign in to CodeDroid on the device, then try again." }));
     await new Promise((resolve) => setImmediate(resolve));
     result = await tool.handler({});
     assert.equal(started, 2, "a fresh result is reported, not run again");
@@ -525,13 +525,13 @@ try {
         "Galaxy Tab S9 (TAB1): Galaxy Tab S9 is on your account: this computer reaches it with nothing to pair.",
         "Galaxy Tab S9 (TAB2): CodeDroid is not on Galaxy Tab S9.",
         "Lenovo Tab P12: CodeDroid is not on Lenovo Tab P12.",
-        "Ask the user to tap Allow on each phone if CodeDroid asks, then call codedroid_status.",
+        "Ask the user to tap Allow on each device if CodeDroid asks, then call codedroid_status.",
         "Ask the user whether to install CodeDroid on Galaxy Tab S9 (TAB2), Lenovo Tab P12. If they agree, call this again with install: true.",
       ].join("\n"),
     );
-    result = await createSetupPhoneTool({ jobs, setUp: async () => ({ problem: "No phone is on adb." }) }).handler({});
+    result = await createSetupPhoneTool({ jobs, setUp: async () => ({ problem: "No device is on adb." }) }).handler({});
     assert.equal(result.isError, true);
-    assert.match(result.content[0].text, /^No phone is on adb\.\nAsk the user to fix that/);
+    assert.match(result.content[0].text, /^No device is on adb\.\nAsk the user to fix that/);
     result = await createSetupPhoneTool({ jobs, setUp: async () => Promise.reject(new Error("boom")) }).handler({});
     assert.match(result.content[0].text, /^boom\n/, "a setup that threw says why");
   }

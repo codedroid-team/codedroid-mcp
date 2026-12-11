@@ -323,7 +323,7 @@ npx -y @codedroid/mcp setup ABCD-EFGH
 `setup` walks through three numbered steps in the terminal, asking before each change, with
 colors when stdout is a terminal (`NO_COLOR` turns them off, `FORCE_COLOR` on). `--yes`, or no
 terminal, answers every question with yes and prints the same text with no colors, for scripts.
-Each wait (looking for phones, the browser sign-in, setting a phone up, connecting) is one spinner
+Each wait (looking for devices, the browser sign-in, setting a device up, connecting) is one spinner
 line, cut to the terminal's width and gone when the wait is over; a script gets a plain line instead.
 
 **1. Coding clients.** It lists the supported clients it finds and asks: add CodeDroid to all of
@@ -353,7 +353,7 @@ even ones it didn't detect. With a pairing code, `setup` also pairs, like `pair`
 **2. Your account.** Signed in already, it says as whom. Otherwise it offers to sign this computer
 in ([the account](#sign-in-the-account)), unless `--no-login` is passed or there is no terminal.
 
-**3. Phones.** First the phones on adb (USB or Wireless debugging), each listed with its model,
+**3. Devices.** First the devices on adb (USB or Wireless debugging), each listed with its model,
 serial and whether CodeDroid is on it, and each asked about (`Set up Pixel 8, installing CodeDroid
 on it?`); outside a terminal all are set up, and CodeDroid installed only with `--yes`. Each one
 goes this way:
@@ -362,39 +362,39 @@ goes this way:
    published SHA-256.
 2. Turns on CodeDroid's accessibility service, keyboard and permissions over adb, as the USB
    install on get.codedroid.com does. Android's restricted settings don't apply to this.
-3. Signs the phone in. Signed in on the computer, it asks the server for a one-time code and hands
-   it to CodeDroid over adb, readable only by adb and the app itself, so the phone is signed in as
-   your account with no Google sign-in on it: an emulator or a CI phone needs no account of its
-   own. A phone signed in by this computer allows the account's computers without asking (a switch
+3. Signs the device in. Signed in on the computer, it asks the server for a one-time code and hands
+   it to CodeDroid over adb, readable only by adb and the app itself, so the device is signed in as
+   your account with no Google sign-in on it: an emulator or a CI device needs no account of its
+   own. A device signed in by this computer allows the account's computers without asking (a switch
    in **Settings → Computers**, off again at sign-out). Otherwise it waits up to five minutes for you
-   to sign in on the phone.
-4. Reaches the phone. On your account, there is nothing to pair: `setup` waits for the phone to
-   register and connects. A phone signed in as another account, or an older CodeDroid, is paired
+   to sign in on the device.
+4. Reaches the device. On your account, there is nothing to pair: `setup` waits for the device to
+   register and connects. A device signed in as another account, or an older CodeDroid, is paired
    instead: CodeDroid hands adb a pairing code, so you don't type one.
 
-Phones are set up side by side, downloading CodeDroid once for all of them, and each is named in
+Devices are set up side by side, downloading CodeDroid once for all of them, and each is named in
 what it says, with its serial when another device is the same model. A device it can't set up (an
 unaccepted USB debugging prompt, offline) is reported with what to do. `CODEDROID_SERIAL` sets up
 the one device it names.
 
-Then it lists every phone this computer reaches, the account's and the paired ones, one line per
-phone: online first, then the ones offline (with when the server last saw them, once it says), with
-a short id. A phone set up again (reinstalled, reset) registers under a new id, so the entries an
-earlier install left behind are folded under the phone that is online now.
-It asks about each phone in turn, `Connect to Pixel 8?`, and connects to one phone at a time,
-which is when a phone asks, the first time, whether to allow this computer: the spinner names the
-phone and says to tap **Allow**, then gives way to whether it connected. An offline phone is asked about with no as
+Then it lists every device this computer reaches, the account's and the paired ones, one line per
+device: online first, then the ones offline (with when the server last saw them, once it says), with
+a short id. A device set up again (reinstalled, reset) registers under a new id, so the entries an
+earlier install left behind are folded under the device that is online now.
+It asks about each device in turn, `Connect to Pixel 8?`, and connects to one device at a time,
+which is when a device asks, the first time, whether to allow this computer: the spinner names the
+device and says to tap **Allow**, then gives way to whether it connected. An offline device is asked about with no as
 the default; yes waits for it to come online. At the end it offers to forget the older USB
 pairings; the older entries on the account stay there, harmless. With `--yes`, or outside a
-terminal, every phone is connected to. Signed in with no phone on the account yet, it waits up to
+terminal, every device is connected to. Signed in with no device on the account yet, it waits up to
 ten minutes in a terminal for one to come online (CodeDroid installed and signed in on it) and
 connects to it.
 
 **Next steps.** It ends with what is left to do, numbered: restart the clients it changed, fix
-what it said, sign in or install CodeDroid on a phone, then prompts to try with the coding agent
+what it said, sign in or install CodeDroid on a device, then prompts to try with the coding agent
 and where to go from them (`/app-e2e`, `screencast`, `doctor`). `setup` exits with 1 when a client
-could not be set up, a phone on adb isn't set up (signed out, declined outside a terminal, failed,
-or a device it couldn't use), or no phone connected.
+could not be set up, a device on adb isn't set up (signed out, declined outside a terminal, failed,
+or a device it couldn't use), or no device connected.
 
 ### Quality report for an app's e2e folder
 
