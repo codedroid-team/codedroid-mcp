@@ -955,10 +955,18 @@ npm run test:live -- <device>            # the phone, as codedroid_devices names
 npm run test:live -- <device> --relay    # through CodeDroid only: no adb link or adb tool
 npm run test:live -- <device> --task     # also run_task and friends (uses CodeDroid credits)
 npm run test:live -- <device> --apk=app.apk
+npm run test:live -- <device> --only=tap,swipe   # just these, with the checks every run needs
 ```
 
 Run it on a phone on adb and again with `--relay` before a release that touches the transports or
-the phone's tools.
+the phone's tools. `--relay` fails if the daemon reaches the phone over adb anyway.
+
+Each run leaves its evidence in `test/live/runs/<time>-<adb|relay>/` (`runs/latest` is the last;
+`--out=<dir>` puts it elsewhere): every tool call with its full reply, the daemon's log, and, when
+the phone is on this computer's adb, its logcat streamed for the whole run, read out of band even
+with `--relay`. For each failed check it keeps the screen and a screenshot right after it, and that
+check's window of logcat. Start from `TRIAGE.md`: it lists the failures, the command that reruns
+only them, and how to tell an app bug from an MCP bug, a test bug or the environment.
 
 ### Release
 

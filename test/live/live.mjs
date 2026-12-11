@@ -2,17 +2,23 @@
  * Every tool, end to end, on a real phone: a daemon from this checkout (your real sign-in and
  * pairings), an MCP client, and the phone. Not part of npm test: it needs an unlocked phone.
  *
- *   npm run test:live -- <device> [--relay] [--task] [--apk=<path>]
+ *   npm run test:live -- <device> [--relay] [--task] [--apk=<path>] [--only=<tools>] [--serial=<adb serial>] [--out=<dir>]
  *
- * <device>   the phone, as codedroid_devices names it (id or model)
+ * <device>   the phone, as codedroid_devices names it (id, or a model only one connected phone has)
  * --relay    through CodeDroid only: no adb link, no adb tool, screencast through CodeDroid
  * --task     also run_task, get_task, answer_task and cancel_task (uses CodeDroid credits)
  * --apk      also install_apk with this file
+ * --only     just these tools (comma-separated), with the checks every run needs
+ * --serial   the phone's adb serial for logcat, when it cannot be found by its CodeDroid id
+ * --out      where the evidence goes (default test/live/runs/<time>-<adb|relay>)
  *
  * It works in Settings and on the home screen, sets the clipboard and puts it back, and opens
  * https://example.com. It writes nothing to the account: SKIPPED says what it leaves out and why.
  * A phone tool this phone's CodeDroid does not list (an older CodeDroid) is skipped, saying so.
  * test/tools-doc.test.mjs checks that COVERED and SKIPPED name every tool there is.
+ *
+ * Every run leaves its evidence, TRIAGE.md first, for an agent to work out each failure from
+ * (evidence.mjs).
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import fs from "node:fs";
@@ -21,6 +27,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startDaemon } from "../../src/daemon.js";
 import { daemonTransport } from "../../src/daemon-transport.js";
+import { adbRunner } from "../../src/phone-setup.js";
+import { VERSION } from "../../src/version.js";
+import { contentRecord, Evidence, findSerial, gitDescription, Logcat, phoneState, pidIn, triage } from "./evidence.mjs";
 
 export const COVERED = [
   "codedroid_devices", "codedroid_status", "claim_device", "device_info", "list_apps", "press_key", "open_app",
@@ -35,23 +44,44 @@ export const SKIPPED = {
 };
 /** Run only with a flag, or on a phone on adb. */
 const OPTIONAL = { run_task: "--task", get_task: "--task", answer_task: "--task", cancel_task: "--task", install_apk: "--apk", adb: "a phone on adb" };
+/** Checked on every run, --only or not: the run cannot start or end without them. */
+const ALWAYS = ["codedroid_devices", "codedroid_status", "claim_device", "device_info", "release_device"];
+/** Tools whose checks depend on each other: --only one takes them all. */
+const GROUPS = [
+  ["record_start", "record_stop", "run_flow"],
+  ["run_task", "get_task", "answer_task", "cancel_task"],
+];
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 const SETTINGS = "com.android.settings";
 /** On Settings' first page on every phone, and opens a page of its own. */
 const SETTINGS_ITEM = "Apps";
 const results = [];
+/** The tools --only picked, with ALWAYS and their GROUPS; null for all. */
+let only = null;
+/** The check running now, as calls.jsonl names it. */
+let current = null;
+/** Called with a failed check's result, to keep the phone's screen. */
+let onFailure = async () => {};
 
 /** Runs one check of [tool]; a failure is recorded and the run goes on. */
 async function check(tool, what, fn) {
+  if (only && !only.has(tool)) return;
+  const id = `${String(results.length + 1).padStart(2, "0")}-${tool}`;
+  current = id;
   const started = Date.now();
+  let result;
   try {
     // A check that returns a string was skipped, for that reason.
     const skipped = await fn();
     const reason = typeof skipped === "string" ? skipped : "";
-    results.push({ tool, what, outcome: reason ? "skip" : "pass", detail: reason, ms: Date.now() - started });
+    result = { id, tool, what, outcome: reason ? "skip" : "pass", detail: reason, started, ms: Date.now() - started };
   } catch (e) {
-    results.push({ tool, what, outcome: "fail", detail: e.message, ms: Date.now() - started });
+    result = { id, tool, what, outcome: "fail", detail: e.message, started, ms: Date.now() - started };
   }
+  results.push(result);
+  if (result.outcome === "fail") await onFailure(result).catch(() => {});
+  current = null;
 }
 
 function expect(condition, message) {
@@ -71,38 +101,92 @@ function parse(text) {
   }
 }
 
+/** Prints the report, and returns it. */
 function report() {
-  const width = Math.max(...results.map((r) => `${r.tool}: ${r.what}`.length));
+  const lines = [];
+  const width = Math.max(0, ...results.map((r) => `${r.tool}: ${r.what}`.length));
   for (const r of results) {
     const mark = { pass: "PASS", fail: "FAIL", skip: "SKIP" }[r.outcome];
-    console.log(`${mark}  ${`${r.tool}: ${r.what}`.padEnd(width)}  ${String(r.ms).padStart(6)} ms  ${r.detail.split("\n")[0].slice(0, 160)}`);
+    lines.push(`${mark}  ${`${r.tool}: ${r.what}`.padEnd(width)}  ${String(r.ms).padStart(6)} ms  ${r.detail.split("\n")[0].slice(0, 160)}`);
   }
-  for (const [tool, reason] of Object.entries(SKIPPED)) console.log(`SKIP  ${tool}: ${reason}`);
+  for (const [tool, reason] of Object.entries(SKIPPED)) if (!only || only.has(tool)) lines.push(`SKIP  ${tool}: ${reason}`);
   const count = (o) => results.filter((r) => r.outcome === o).length;
-  console.log(`\n${count("pass")} passed, ${count("fail")} failed, ${count("skip")} skipped`);
+  lines.push("", `${count("pass")} passed, ${count("fail")} failed, ${count("skip")} skipped`);
+  const text = lines.join("\n");
+  console.log(text);
+  return text;
+}
+
+/** Polls [name] while its reply says it is still going, for at most [limitMs]. */
+async function untilDone(call, name, args, still, limitMs) {
+  const deadline = Date.now() + limitMs;
+  let reply = await call(name, args, limitMs);
+  while (still.test(reply.text)) {
+    if (Date.now() > deadline) throw new Error(`${name} still running after ${limitMs / 1000} s: ${reply.text.slice(0, 200)}`);
+    reply = await call(name, args, limitMs);
+  }
+  return reply;
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const device = args.find((a) => !a.startsWith("--"));
+  const flag = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+  let device = args.find((a) => !a.startsWith("--"));
   const relay = args.includes("--relay");
   const withTask = args.includes("--task");
-  const apk = args.find((a) => a.startsWith("--apk="))?.slice(6);
+  const apk = flag("apk");
   if (!device) {
-    console.error("usage: npm run test:live -- <device> [--relay] [--task] [--apk=<path>]");
+    console.error("usage: npm run test:live -- <device> [--relay] [--task] [--apk=<path>] [--only=<tools>] [--serial=<adb serial>] [--out=<dir>]");
     process.exit(2);
   }
+  if (flag("only")) {
+    only = new Set([...ALWAYS, ...flag("only").split(",").map((t) => t.trim())]);
+    for (const group of GROUPS) if (group.some((t) => only.has(t))) group.forEach((t) => only.add(t));
+  }
 
-  const daemon = await startDaemon({ port: 0, enableAdbTool: !relay });
+  const startedAt = new Date();
+  const runs = path.join(ROOT, "test", "live", "runs");
+  const outDir = flag("out") ? path.resolve(flag("out")) : path.join(runs, `${startedAt.toISOString().replace(/[:.]/g, "-").slice(0, 19)}-${relay ? "relay" : "adb"}`);
+  const evidence = new Evidence(outDir);
+  const meta = {
+    started: startedAt.toISOString(),
+    command: `npm run test:live -- ${args.join(" ")}`,
+    git: gitDescription(ROOT),
+    version: VERSION,
+    logcat: "not read",
+  };
+  const adb = adbRunner();
+  let logcat = null;
+  let serial = flag("serial") ?? null;
+
+  const daemon = await startDaemon({ port: 0, enableAdbTool: !relay, log: evidence.daemonLog });
   const client = new Client({ name: "codedroid-live-test", version: "0" });
   await client.connect(daemonTransport(daemon.port, daemon.authToken));
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "codedroid-live-"));
 
-  /** {result, text, json} of a tool call on [device]. */
+  /** {result, text, json} of a tool call on [device]; each is written to calls.jsonl. */
   const call = async (name, args = {}, timeout = 90_000) => {
-    const result = await client.callTool({ name, arguments: { device, ...args } }, undefined, { timeout });
-    const text = result.content?.find((c) => c.type === "text")?.text ?? "";
-    return { result, text, json: parse(text) };
+    const at = Date.now();
+    const record = { check: current, tool: name, args, at: new Date(at).toISOString() };
+    try {
+      const result = await client.callTool({ name, arguments: { device, ...args } }, undefined, { timeout });
+      const text = result.content?.find((c) => c.type === "text")?.text ?? "";
+      evidence.append("calls.jsonl", JSON.stringify({ ...record, ms: Date.now() - at, isError: !!result.isError, text, content: contentRecord(result.content).filter((c) => c.type !== "text") }));
+      return { result, text, json: parse(text) };
+    } catch (e) {
+      evidence.append("calls.jsonl", JSON.stringify({ ...record, ms: Date.now() - at, thrown: e.message }));
+      throw e;
+    }
+  };
+  /** The screen right after a check failed: kept in its folder, with its calls. */
+  onFailure = async (failed) => {
+    const dir = path.join("failures", failed.id);
+    current = `${failed.id} (screen after the failure)`;
+    const screen = await call("get_screen", {}, 15_000).catch((e) => ({ text: `get_screen failed: ${e.message}` }));
+    evidence.write(path.join(dir, "screen.txt"), screen.text);
+    const shot = await call("take_screenshot", {}, 15_000).catch(() => null);
+    const image = shot?.result?.content?.find((c) => c.type === "image");
+    if (image) evidence.write(path.join(dir, "screen.jpg"), Buffer.from(image.data, "base64"));
   };
   /** A call that must succeed. */
   const ok = async (name, args, timeout) => {
@@ -124,12 +208,37 @@ async function main() {
     check(tool, what, () => (tools.has(tool) ? fn() : `not in tools/list: CodeDroid ${info?.app_version_name ?? ""} on this phone lacks it`));
   let info = null;
   try {
-    await check("codedroid_devices", "lists the phone, connected", async () => {
+    let phone = null;
+    await check("codedroid_devices", "lists the phone, connected, over the expected link", async () => {
       const { json } = await ok("codedroid_devices");
-      const phone = json.devices.find((d) => d.id === device || d.model?.toLowerCase().includes(device.toLowerCase()));
-      expect(phone, `${device} is not among ${json.devices.map((d) => d.id).join(", ")}`);
-      expect(phone.state === "connected", `${device} is ${phone.state}: ${phone.problem ?? ""}`);
+      const matches = json.devices.filter((d) => d.id === device || d.model?.toLowerCase().includes(device.toLowerCase()));
+      expect(matches.length, `${device} is not among ${json.devices.map((d) => `${d.id} (${d.model})`).join(", ")}`);
+      const connected = matches.filter((d) => d.state === "connected");
+      expect(connected.length, `${device} is ${matches[0].state}: ${matches[0].problem ?? ""}`);
+      expect(connected.length === 1, `${device} matches ${connected.length} connected phones (${connected.map((d) => d.id).join(", ")}): pass the id`);
+      phone = connected[0];
+      meta.transport = phone.adb ? `this computer's adb (${phone.adb})` : "CodeDroid's relay";
+      if (relay) expect(!phone.adb, `--relay, yet the daemon reaches the phone over adb (${phone.adb})`);
     });
+    if (!phone) throw new Error("Stopped: the phone is not connected.");
+    // Every call from here names the phone by id: a model several phones share would be ambiguous.
+    device = phone.id;
+    Object.assign(meta, { deviceId: phone.id, model: phone.model });
+
+    serial ??= phone.adb ?? (await findSerial(adb, phone.id));
+    if (serial) {
+      try {
+        const state = await phoneState(adb, serial);
+        evidence.write("phone-start.txt", state);
+        meta.pidStart = pidIn(state);
+        logcat = await Logcat.start(adb, serial, evidence.path("logcat.txt"));
+        meta.logcat = `streamed over adb from ${serial}, out of band${relay ? " (the tools did not use adb)" : ""}`;
+      } catch (e) {
+        meta.logcat = `could not be read from ${serial}: ${e.message}`;
+      }
+    } else {
+      meta.logcat = "not read: the phone is not on this computer's adb (pass --serial if it is)";
+    }
     await check("codedroid_status", "reports the connection", async () => {
       await ok("codedroid_status");
     });
@@ -139,6 +248,7 @@ async function main() {
     });
     await check("device_info", "model, version, ready and unlocked", async () => {
       info = (await ok("device_info")).json;
+      Object.assign(meta, { appVersion: info?.app_version_name, android: info?.os_version });
       for (const key of ["model_name", "os_version", "app_version_name", "screen_resolution"]) expect(info[key], `no ${key}`);
       expect(info.accessibility === true && info.signed_in === true, `not ready: ${JSON.stringify(info)}`);
       expect(info.locked === false, "the phone is locked: unlock it and run again");
@@ -155,6 +265,7 @@ async function main() {
       expect(json?.met === false, `met: ${JSON.stringify(json)}`);
     });
     await check("get_screen", "reads Settings", async () => {
+      await openSettings();
       const { text } = await ok("get_screen");
       expect(text.startsWith("app: ") && text.includes(SETTINGS), text.slice(0, 200));
       expect(/\[\d+\]/.test(text), "no numbered elements");
@@ -173,6 +284,7 @@ async function main() {
       expect(result.content.some((c) => c.type === "image" && c.mimeType === "image/jpeg"), "no JPEG");
     });
     await check("tap", `opens ${SETTINGS_ITEM} by text, and the screen changes`, async () => {
+      await openSettings();
       const { json } = await ok("tap", { text: SETTINGS_ITEM });
       expect(json?.after?.screen_changed === true, JSON.stringify(json?.after ?? json));
       await openSettings();
@@ -184,6 +296,7 @@ async function main() {
       expect(bad.result.isError && bad.json?.error === "bad_args", `no selector: ${bad.text.slice(0, 200)}`);
     });
     await check("swipe", "scrolls Settings", async () => {
+      await openSettings();
       const [w, h] = info.screen_resolution.split("x").map(Number);
       await ok("swipe", { x1: Math.round(w / 2), y1: Math.round(h * 0.7), x2: Math.round(w / 2), y2: Math.round(h * 0.3) });
     });
@@ -256,8 +369,7 @@ async function main() {
     });
     await check("run_flow", "replays the recorded flow", async () => {
       await home();
-      let reply = await call("run_flow", { path: flowFile }, 120_000);
-      while (/^Running|still running/i.test(reply.text)) reply = await call("run_flow", { path: flowFile }, 120_000);
+      const reply = await untilDone(call, "run_flow", { path: flowFile }, /^Running|still running/i, 300_000);
       expect(!reply.result.isError && reply.text.startsWith("Passed"), reply.text.slice(0, 400));
     });
 
@@ -285,8 +397,7 @@ async function main() {
     await check("install_apk", "installs the given APK", async () => {
       if (!apk) return "pass --apk=<path>";
       const file = path.resolve(apk);
-      let reply = await call("install_apk", { path: file }, 300_000);
-      while (/still working/i.test(reply.text)) reply = await call("install_apk", { path: file }, 300_000);
+      const reply = await untilDone(call, "install_apk", { path: file }, /still working/i, 600_000);
       expect(!reply.result.isError, reply.text.slice(0, 300));
     });
 
@@ -311,6 +422,9 @@ async function main() {
       const { json } = await call("cancel_task", { task_id: task });
       expect(json?.cancelled === true || json?.error, JSON.stringify(json));
     });
+  } catch (e) {
+    meta.stopped = e.message;
+    console.error(e.message);
   } finally {
     await check("release_device", "lets the phone go", async () => {
       await home().catch(() => {});
@@ -319,17 +433,51 @@ async function main() {
     await client.close().catch(() => {});
     await daemon.close();
     fs.rmSync(work, { recursive: true, force: true });
-  }
 
-  // Every tool this suite covers was called, and the daemon offers no tool it does not know about.
-  const called = new Set(results.map((r) => r.tool));
-  for (const tool of COVERED) {
-    if (!called.has(tool) && !OPTIONAL[tool]) results.push({ tool, what: "not exercised", outcome: "fail", detail: "the run stopped before it", ms: 0 });
+    // Every tool this suite covers was called, and the daemon offers no tool it does not know about.
+    const called = new Set(results.map((r) => r.tool));
+    for (const tool of COVERED) {
+      if (!called.has(tool) && !OPTIONAL[tool] && (!only || only.has(tool))) results.push({ id: "-", tool, what: "not exercised", outcome: "fail", detail: "the run stopped before it", ms: 0 });
+    }
+    for (const tool of tools) {
+      if (!COVERED.includes(tool) && !(tool in SKIPPED)) results.push({ id: "-", tool, what: "not in this suite", outcome: "fail", detail: "add a check, or a reason in SKIPPED", ms: 0 });
+    }
+    await finish({ evidence, meta, logcat, adb, serial, relay, runs, outDir });
   }
-  for (const tool of tools) {
-    if (!COVERED.includes(tool) && !(tool in SKIPPED)) results.push({ tool, what: "not in this suite", outcome: "fail", detail: "add a check, or a reason in SKIPPED", ms: 0 });
+}
+
+/** Writes the evidence: logcat and its windows, the report, summary.json and TRIAGE.md. */
+async function finish({ evidence, meta, logcat, adb, serial, relay, runs, outDir }) {
+  if (logcat) {
+    await logcat.stop();
+    evidence.write("codedroid.txt", logcat.ofApp(logcat.lines()).join("\n"));
+    evidence.write("crashes.txt", logcat.crashes().join("\n") || "No crashes or ANRs.");
+    const state = await phoneState(adb, serial).catch((e) => `could not be read: ${e.message}`);
+    evidence.write("phone-end.txt", state);
+    meta.pidEnd = pidIn(state);
   }
-  report();
+  const failures = results.filter((r) => r.outcome === "fail" && r.id !== "-");
+  const calls = fs.existsSync(evidence.path("calls.jsonl")) ? fs.readFileSync(evidence.path("calls.jsonl"), "utf8").split("\n").filter(Boolean) : [];
+  for (const f of failures) {
+    const dir = path.join("failures", f.id);
+    evidence.write(path.join(dir, "calls.jsonl"), calls.filter((l) => JSON.parse(l).check?.startsWith(f.id)).join("\n"));
+    evidence.write(path.join(dir, "failure.md"), `# ${f.tool}: ${f.what}\n\nFailed after ${f.ms} ms, at ${new Date(f.started).toISOString()}.\n\n\`\`\`\n${f.detail}\n\`\`\`\n`);
+    if (logcat) {
+      const window = logcat.window(f.started, f.started + f.ms);
+      evidence.write(path.join(dir, "logcat.txt"), window.join("\n"));
+      evidence.write(path.join(dir, "codedroid.txt"), logcat.ofApp(window).join("\n"));
+    }
+  }
+  const failed = [...new Set(results.filter((r) => r.outcome === "fail").map((r) => r.tool))];
+  const rerun = `npm run test:live -- ${meta.deviceId ?? "<device>"}${relay ? " --relay" : ""} --only=${failed.join(",")}`;
+  evidence.write("report.txt", report());
+  evidence.write("summary.json", JSON.stringify({ ...meta, results }, null, 2));
+  evidence.write("TRIAGE.md", triage({ meta, results, failures, rerun }));
+  if (outDir.startsWith(runs)) {
+    fs.rmSync(path.join(runs, "latest"), { force: true });
+    fs.symlinkSync(path.basename(outDir), path.join(runs, "latest"));
+  }
+  console.log(`\nEvidence: ${path.relative(process.cwd(), outDir)}/TRIAGE.md`);
   process.exit(results.some((r) => r.outcome === "fail") ? 1 : 0);
 }
 
