@@ -377,7 +377,7 @@ try {
     assert.match(result.stdout, /^│ {2}✔ Cursor {2}added the server to .*mcp\.json$/m);
     assert.match(
       result.stdout,
-      /adb is not installed, so the phone can't be set up over USB\. Get it: https:\/\/developer\.android\.com\S+\n│ {2}No phone to reach yet[^\n]*\n└ {2}✔ Setup complete\n\n {3}Next steps\n {3}1\. Restart Cursor so it loads CodeDroid\.\n {3}2\. Install CodeDroid on your phone[^\n]*\n {6}https:\S+\n {3}3\. Sign this computer in with the same account: npx -y @codedroid\/mcp login\n/,
+      /adb is not installed, so a device can't be set up over USB\. Get it: https:\/\/developer\.android\.com\S+\n│ {2}No device to reach yet[^\n]*\n└ {2}✔ Setup complete\n\n {3}Next steps\n {3}1\. Restart Cursor so it loads CodeDroid\.\n {3}2\. Install CodeDroid on your device[^\n]*\n {6}https:\S+\n {3}3\. Sign this computer in with the same account: npx -y @codedroid\/mcp login\n/,
     );
     assert.deepEqual(readJson(path.join(home, ".cursor", "mcp.json")), { mcpServers: { codedroid: SERVER } });
 
@@ -401,7 +401,7 @@ try {
     assert.equal(result.code, 1, "a client it could not set up fails the run");
     assert.match(result.stdout, /^│ {2}✖ Cursor {4}failed: .*EISDIR/m);
     assert.match(result.stdout, /^│ {2}✔ Windsurf {2}added the server to /m);
-    assert.match(result.stdout, /\n {3}Next steps\n {3}1\. Restart Windsurf so it loads CodeDroid\.\n {3}2\. Install CodeDroid on your phone[^\n]*\n {6}https:\S+\n {3}3\. Sign this computer in with the same account: npx -y @codedroid\/mcp login\n/);
+    assert.match(result.stdout, /\n {3}Next steps\n {3}1\. Restart Windsurf so it loads CodeDroid\.\n {3}2\. Install CodeDroid on your device[^\n]*\n {6}https:\S+\n {3}3\. Sign this computer in with the same account: npx -y @codedroid\/mcp login\n/);
   }
 
   console.log("setup.test.mjs: ALL PASS");

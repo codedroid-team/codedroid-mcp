@@ -130,7 +130,7 @@ export async function login({
         try {
           account.devices = await fetchDevices(account, { fetch, home, save, now });
         } catch (e) {
-          log(`Signed in, but the phones could not be listed yet: ${e.message}`);
+          log(`Signed in, but the devices could not be listed yet: ${e.message}`);
         }
         return account;
       }
@@ -250,7 +250,7 @@ export async function fetchDevices(account, { fetch = globalThis.fetch, home = o
     throw new LoginLapsedError(`This computer's CodeDroid sign-in is no longer valid. ${LOGIN_AGAIN}`);
   }
   if (status !== 200 || !Array.isArray(body?.devices)) {
-    throw new Error(`The CodeDroid server at ${account.server} could not list the account's phones (HTTP ${status}).`);
+    throw new Error(`The CodeDroid server at ${account.server} could not list the account's devices (HTTP ${status}).`);
   }
   // last_seen: when the server last heard from the phone, once it says (setup lists phones by it).
   const devices = body.devices

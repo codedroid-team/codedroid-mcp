@@ -26,12 +26,12 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "codedroid-cli-"));
 /** The last of setup's next steps, numbered from [n]: the prompts to try, and where to go from them. */
 const askStep = (n) =>
   `   ${n}. Try it. Ask your coding agent:\n` +
-  `        "What is on my phone's screen right now?"\n` +
-  `        "Open Settings on my phone and turn on dark mode."\n` +
-  `        "Install my app's debug build on the phone, go through sign-up, and fix whatever breaks."\n` +
+  `        "What is on my device's screen right now?"\n` +
+  `        "Open Settings on my device and turn on dark mode."\n` +
+  `        "Install my app's debug build on the device, go through sign-up, and fix whatever breaks."\n` +
   `   ${n + 1}. Go further:\n` +
-  `        /app-e2e                          test an app end to end on the phone, with a report of what passed\n` +
-  `        npx -y @codedroid/mcp screencast  watch the phone's screen live while the agent works\n` +
+  `        /app-e2e                          test an app end to end on the device, with a report of what passed\n` +
+  `        npx -y @codedroid/mcp screencast  watch the device's screen live while the agent works\n` +
   `        npx -y @codedroid/mcp doctor      check Node, adb, the sign-in, the daemon and every client\n` +
   `\n   Docs: https://github.com/codedroid-ai/codedroid-mcp#usage\n`;
 const COMPLETE = "└  ✔ Setup complete\n\n   Next steps\n";
@@ -456,7 +456,7 @@ esac
     assert.equal(setup.code, 1, "a device not set up fails setup");
     assert.match(
       setup.stdout,
-      /^│ {2}On adb \(USB or Wireless debugging\):\n│ {2}● Galaxy Tab S9 TAB1 {2}CodeDroid installed\n│ {2}● Galaxy Tab S9 TAB2 {2}CodeDroid installed\n│ {2}○ TAB3 {2}Accept the USB debugging prompt on the phone, then run this again\.$/m,
+      /^│ {2}On adb \(USB or Wireless debugging\):\n│ {2}● Galaxy Tab S9 TAB1 {2}CodeDroid installed\n│ {2}● Galaxy Tab S9 TAB2 {2}CodeDroid installed\n│ {2}○ TAB3 {2}Accept the USB debugging prompt on the device, then run this again\.$/m,
     );
     assert.match(setup.stdout, /^│ {2}✖ Galaxy Tab S9 \(TAB1\) {2}Turn on Allow computers to connect/m);
     assert.match(setup.stdout, /^│ {2}✖ Galaxy Tab S9 \(TAB2\) {2}Turn on Allow computers to connect/m);
@@ -480,12 +480,12 @@ esac
     assert.equal(fresh.code, 0, fresh.stderr);
     assert.match(fresh.stdout, /^┌ {2}CodeDroid setup v/m);
     assert.match(fresh.stdout, /^◆ {2}1 {2}Coding clients\n│ {2}Found Zed\.\n│ {2}✔ Zed {2}added the server to /m);
-    assert.match(fresh.stdout, /^◆ {2}2 {2}Your account\n│ {2}Not signed in\.\n│\n◆ {2}3 {2}Phones\n/m);
+    assert.match(fresh.stdout, /^◆ {2}2 {2}Your account\n│ {2}Not signed in\.\n│\n◆ {2}3 {2}Devices\n/m);
     assert.ok(
       fresh.stdout.endsWith(
         COMPLETE +
           "   1. Restart Zed so it loads CodeDroid.\n" +
-          "   2. Install CodeDroid on your phone, sign in with your Google account and turn on Accessibility:\n      https://play.google.com/store/apps/details?id=com.codedroid.agent\n" +
+          "   2. Install CodeDroid on your device, sign in with your Google account and turn on Accessibility:\n      https://play.google.com/store/apps/details?id=com.codedroid.agent\n" +
           "   3. Sign this computer in with the same account: npx -y @codedroid/mcp login\n" +
           askStep(4),
       ),
@@ -505,7 +505,7 @@ esac
     assert.ok(
       again.stdout.endsWith(
         COMPLETE +
-          "   1. Install CodeDroid on your phone, sign in as me@example.com, turn on Accessibility, and tap Allow when it asks to allow this computer:\n      https://play.google.com/store/apps/details?id=com.codedroid.agent\n" +
+          "   1. Install CodeDroid on your device, sign in as me@example.com, turn on Accessibility, and tap Allow when it asks to allow this computer:\n      https://play.google.com/store/apps/details?id=com.codedroid.agent\n" +
           askStep(2),
       ),
       again.stdout,
