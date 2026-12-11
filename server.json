@@ -18,12 +18,12 @@
     "source": "github",
     "id": "1428719943"
   },
-  "version": "0.1.52",
+  "version": "0.1.53",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@codedroid/mcp",
-      "version": "0.1.52",
+      "version": "0.1.53",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
