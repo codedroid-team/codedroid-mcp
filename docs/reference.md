@@ -951,22 +951,26 @@ To check every tool on a real phone, unlocked, run the live suite. It starts a d
 checkout with your sign-in, works in Settings and on the home screen, and prints a result per tool:
 
 ```bash
-npm run test:live -- <device>            # the phone, as codedroid_devices names it
-npm run test:live -- <device> --relay    # through CodeDroid only: no adb link or adb tool
-npm run test:live -- <device> --task     # also run_task and friends (uses CodeDroid credits)
-npm run test:live -- <device> --apk=app.apk
-npm run test:live -- <device> --only=tap,swipe   # just these, with the checks every run needs
+npm run test:live                      # picks the phone and the links
+npm run test:live -- pixel             # a phone by id or part of its model
+npm run test:live -- --relay           # only through CodeDroid's relay (--adb: only over adb)
+npm run test:live -- --task            # also run_task and friends (uses CodeDroid credits)
+npm run test:live -- --apk=app.apk     # also install_apk
+npm run test:live -- --only=tap,swipe  # just these, with the checks every run needs
 ```
 
-Run it on a phone on adb and again with `--relay` before a release that touches the transports or
-the phone's tools. `--relay` fails if the daemon reaches the phone over adb anyway.
+With no phone named, it takes the one connected and available phone, or, in a terminal, asks
+which (phones on adb first). A phone on this computer's adb gets two passes, over adb and then
+through the relay, which is what a release that touches the transports or the phone's tools needs;
+any other phone gets the relay pass. `--relay` fails if the daemon reaches the phone over adb
+anyway, and `--adb` if it does not.
 
-Each run leaves its evidence in `test/live/runs/<time>-<adb|relay>/` (`runs/latest` is the last;
-`--out=<dir>` puts it elsewhere): every tool call with its full reply, the daemon's log, and, when
-the phone is on this computer's adb, its logcat streamed for the whole run, read out of band even
-with `--relay`. For each failed check it keeps the screen and a screenshot right after it, and that
-check's window of logcat. Start from `TRIAGE.md`: it lists the failures, the command that reruns
-only them, and how to tell an app bug from an MCP bug, a test bug or the environment.
+Each run leaves its evidence in `test/live/runs/<time>/<adb|relay>/` (`runs/latest` is the last
+run; `--out=<dir>` puts it elsewhere): every tool call with its full reply, the daemon's log, and,
+when the phone is on this computer's adb, its logcat streamed for the whole run, read out of band
+even through the relay. For each failed check it keeps the screen and a screenshot right after it,
+and that check's window of logcat. Start from `TRIAGE.md`: it lists the failures, the command that
+reruns only them, and how to tell an app bug from an MCP bug, a test bug or the environment.
 
 ### Release
 

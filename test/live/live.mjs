@@ -1,16 +1,7 @@
 /**
  * Every tool, end to end, on a real phone: a daemon from this checkout (your real sign-in and
  * pairings), an MCP client, and the phone. Not part of npm test: it needs an unlocked phone.
- *
- *   npm run test:live -- <device> [--relay] [--task] [--apk=<path>] [--only=<tools>] [--serial=<adb serial>] [--out=<dir>]
- *
- * <device>   the phone, as codedroid_devices names it (id, or a model only one connected phone has)
- * --relay    through CodeDroid only: no adb link, no adb tool, screencast through CodeDroid
- * --task     also run_task, get_task, answer_task and cancel_task (uses CodeDroid credits)
- * --apk      also install_apk with this file
- * --only     just these tools (comma-separated), with the checks every run needs
- * --serial   the phone's adb serial for logcat, when it cannot be found by its CodeDroid id
- * --out      where the evidence goes (default test/live/runs/<time>-<adb|relay>)
+ * `npm run test:live` alone picks the phone and the links; USAGE has the flags.
  *
  * It works in Settings and on the home screen, sets the clipboard and puts it back, and opens
  * https://example.com. It writes nothing to the account: SKIPPED says what it leaves out and why.
@@ -24,6 +15,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { startDaemon } from "../../src/daemon.js";
 import { daemonTransport } from "../../src/daemon-transport.js";
@@ -52,6 +44,19 @@ const GROUPS = [
   ["run_task", "get_task", "answer_task", "cancel_task"],
 ];
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const RUNS = path.join(ROOT, "test", "live", "runs");
+const USAGE = `usage: npm run test:live -- [<device>] [--adb | --relay] [--task] [--apk=<path>] [--only=<tools>] [--serial=<adb serial>] [--out=<dir>]
+
+<device>   the phone: its id, or part of its model. Left out: the one phone ready, or it asks which.
+--adb      only over this computer's adb (the phone must be on USB or Wireless debugging)
+--relay    only through CodeDroid's relay: no adb link, no adb tool
+           With neither, a phone on adb gets a pass over adb and then one through the relay; any
+           other phone, one through the relay.
+--task     also run_task, get_task, answer_task and cancel_task (uses CodeDroid credits)
+--apk      also install_apk with this file
+--only     just these tools (comma-separated), with the checks every run needs
+--serial   the phone's adb serial for logcat, when it cannot be found by its CodeDroid id
+--out      where the evidence goes (default test/live/runs/<time>/<adb|relay>)`;
 
 const SETTINGS = "com.android.settings";
 /** On Settings' first page on every phone, and opens a page of its own. */
@@ -128,36 +133,136 @@ async function untilDone(call, name, args, still, limitMs) {
   return reply;
 }
 
+/** A phone as codedroid_devices lists it, for a person choosing one. */
+const describe = (d) => `${d.model} (${d.id}), ${d.adb ? `on this computer's adb (${d.adb})` : "through CodeDroid's relay"}`;
+
+/** The phones as codedroid_devices lists them, from a daemon with the adb link on, so `adb` says which are on USB. */
+async function listPhones() {
+  const daemon = await startDaemon({ port: 0 });
+  const client = new Client({ name: "codedroid-live-test", version: "0" });
+  try {
+    await client.connect(daemonTransport(daemon.port, daemon.authToken));
+    const result = await client.callTool({ name: "codedroid_devices", arguments: {} });
+    const text = result.content?.find((c) => c.type === "text")?.text ?? "";
+    const json = parse(text);
+    if (result.isError || !json?.devices) throw new Error(`codedroid_devices failed: ${text.slice(0, 300)}`);
+    return json;
+  } finally {
+    await client.close().catch(() => {});
+    await daemon.close();
+  }
+}
+
+/**
+ * The phone to test: [wanted] (an id, or part of a model) among the connected, available phones, or
+ * with none named, the only one. Several: asks in a terminal, the phones on adb first; else fails
+ * naming them.
+ */
+async function choosePhone(wanted) {
+  const { devices, problem } = await listPhones();
+  const ready = devices
+    // An older CodeDroid says "online" rather than "available".
+    .filter((d) => d.state === "connected" && d.status !== "in_use" && d.status !== "offline")
+    .filter((d) => !wanted || d.id === wanted || d.model?.toLowerCase().includes(wanted.toLowerCase()))
+    .sort((a, b) => Number(!!b.adb) - Number(!!a.adb));
+  if (ready.length === 1) return ready[0];
+  if (!ready.length) {
+    const listed = devices.map((d) => `  ${d.model} (${d.id}): ${d.status}${d.lease ? ` ${JSON.stringify(d.lease)}` : ""}${d.problem ? `, ${d.problem}` : ""}`);
+    throw new Error(
+      `No ${wanted ? `phone matching "${wanted}" is` : "phone is"} connected and available.${problem ? ` ${problem}` : ""}` +
+        (listed.length ? `\nPhones:\n${listed.join("\n")}` : "") +
+        "\nOpen CodeDroid on the phone, signed in and online, and run again.",
+    );
+  }
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error(`Several phones are ready: name one.\n${ready.map((d) => `  npm run test:live -- ${d.id}   # ${describe(d)}`).join("\n")}`);
+  }
+  console.log("Phones ready:");
+  ready.forEach((d, i) => console.log(`  ${i + 1}) ${describe(d)}`));
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = (await rl.question("Which phone? [1] ")).trim();
+    const n = answer ? Number(answer) : 1;
+    if (!Number.isInteger(n) || n < 1 || n > ready.length) throw new Error(`No phone ${answer}: pick 1 to ${ready.length}.`);
+    return ready[n - 1];
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * Picks the phone and the links, and runs a pass of every check over each link: over adb and then
+ * through the relay when the phone is on this computer's adb, else through the relay. Returns the
+ * exit code.
+ */
 async function main() {
   const args = process.argv.slice(2);
-  const flag = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
-  let device = args.find((a) => !a.startsWith("--"));
-  const relay = args.includes("--relay");
-  const withTask = args.includes("--task");
-  const apk = flag("apk");
-  if (!device) {
-    console.error("usage: npm run test:live -- <device> [--relay] [--task] [--apk=<path>] [--only=<tools>] [--serial=<adb serial>] [--out=<dir>]");
-    process.exit(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(USAGE);
+    return 0;
   }
+  const flag = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+  if (args.includes("--adb") && args.includes("--relay")) throw new Error(`--adb or --relay, not both.\n${USAGE}`);
+  const forced = args.includes("--relay") ? "relay" : args.includes("--adb") ? "adb" : null;
   if (flag("only")) {
-    only = new Set([...ALWAYS, ...flag("only").split(",").map((t) => t.trim())]);
+    const asked = flag("only").split(",").map((t) => t.trim()).filter(Boolean);
+    const unknown = asked.filter((t) => !COVERED.includes(t) && !(t in SKIPPED));
+    if (unknown.length) throw new Error(`--only: no check for ${unknown.join(", ")}. Tools: ${COVERED.join(", ")}`);
+    only = new Set([...ALWAYS, ...asked]);
     for (const group of GROUPS) if (group.some((t) => only.has(t))) group.forEach((t) => only.add(t));
   }
 
+  const phone = await choosePhone(args.find((a) => !a.startsWith("-")));
+  if (forced === "adb" && !phone.adb) throw new Error(`--adb, yet ${describe(phone)}: connect it over USB or Wireless debugging, or leave out --adb.`);
+  const links = forced ? [forced] : phone.adb ? ["adb", "relay"] : ["relay"];
+  console.log(`Testing ${describe(phone)}, over ${links.join(", then ")}.`);
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const base = flag("out") ? path.resolve(flag("out")) : path.join(RUNS, stamp);
+  // A pass's command: this phone and link, with the other flags as given; its rerun swaps --only.
+  const kept = args.filter((a) => a.startsWith("--") && !["--adb", "--relay"].includes(a) && !a.startsWith("--out="));
+  const withoutOnly = kept.filter((a) => !a.startsWith("--only="));
+  const passes = [];
+  for (const link of links) {
+    console.log(`\n== ${link === "adb" ? "Over this computer's adb" : "Through CodeDroid's relay"} ==\n`);
+    passes.push(
+      await runPass({
+        device: phone.id,
+        link,
+        withTask: args.includes("--task"),
+        apk: flag("apk"),
+        serial: flag("serial") ?? phone.adb ?? null,
+        outDir: path.join(base, link),
+        command: ["npm run test:live --", phone.id, `--${link}`, ...kept].join(" "),
+        rerunBase: ["npm run test:live --", phone.id, `--${link}`, ...withoutOnly].join(" "),
+      }),
+    );
+  }
+  if (path.dirname(base) === RUNS) {
+    fs.rmSync(path.join(RUNS, "latest"), { force: true });
+    fs.symlinkSync(path.basename(base), path.join(RUNS, "latest"));
+  }
+  console.log("");
+  for (const p of passes) console.log(`${p.link.padEnd(5)}  ${p.counts}  ${path.relative(process.cwd(), p.outDir)}/TRIAGE.md`);
+  return passes.some((p) => p.failed) ? 1 : 0;
+}
+
+/** One pass of every check over [link], with its evidence in [outDir]. */
+async function runPass({ device, link, withTask, apk, serial: givenSerial, outDir, command, rerunBase }) {
+  results.length = 0;
+  const relay = link === "relay";
   const startedAt = new Date();
-  const runs = path.join(ROOT, "test", "live", "runs");
-  const outDir = flag("out") ? path.resolve(flag("out")) : path.join(runs, `${startedAt.toISOString().replace(/[:.]/g, "-").slice(0, 19)}-${relay ? "relay" : "adb"}`);
   const evidence = new Evidence(outDir);
   const meta = {
     started: startedAt.toISOString(),
-    command: `npm run test:live -- ${args.join(" ")}`,
+    command,
     git: gitDescription(ROOT),
     version: VERSION,
     logcat: "not read",
   };
   const adb = adbRunner();
   let logcat = null;
-  let serial = flag("serial") ?? null;
+  let serial = givenSerial;
 
   const daemon = await startDaemon({ port: 0, enableAdbTool: !relay, log: evidence.daemonLog });
   const client = new Client({ name: "codedroid-live-test", version: "0" });
@@ -195,10 +300,19 @@ async function main() {
     return reply;
   };
   const home = () => ok("press_key", { key: "home" });
-  /** Settings, on its first page: open_app brings back whichever of its pages was left open. */
+  /**
+   * Settings, on its first page. open_app brings back whichever page was left open (Apps, or search,
+   * which is another package in Settings' task), so back out of Settings entirely, then open it again.
+   */
   const openSettings = async () => {
-    let { json } = await ok("open_app", { package: SETTINGS });
-    for (let i = 0; i < 4 && json?.after?.app !== SETTINGS; i++) ({ json } = await ok("press_key", { key: "back" }));
+    let app = (await ok("open_app", { package: SETTINGS })).json?.after?.app;
+    let wasSettings = false;
+    for (let i = 0; i < 8 && !(wasSettings && app !== SETTINGS); i++) {
+      wasSettings = app === SETTINGS;
+      app = (await ok("press_key", { key: "back" })).json?.after?.app;
+    }
+    expect(app && app !== SETTINGS, `back did not leave Settings (in front: ${app ?? "unknown"})`);
+    await ok("open_app", { package: SETTINGS });
     expect((await ok("wait_for", { package: SETTINGS })).json?.met === true, "Settings did not come to the front");
   };
 
@@ -211,21 +325,18 @@ async function main() {
     let phone = null;
     await check("codedroid_devices", "lists the phone, connected, over the expected link", async () => {
       const { json } = await ok("codedroid_devices");
-      const matches = json.devices.filter((d) => d.id === device || d.model?.toLowerCase().includes(device.toLowerCase()));
-      expect(matches.length, `${device} is not among ${json.devices.map((d) => `${d.id} (${d.model})`).join(", ")}`);
-      const connected = matches.filter((d) => d.state === "connected");
-      expect(connected.length, `${device} is ${matches[0].state}: ${matches[0].problem ?? ""}`);
-      expect(connected.length === 1, `${device} matches ${connected.length} connected phones (${connected.map((d) => d.id).join(", ")}): pass the id`);
-      phone = connected[0];
+      const found = json.devices.find((d) => d.id === device);
+      expect(found, `${device} is not among ${json.devices.map((d) => `${d.id} (${d.model})`).join(", ")}`);
+      expect(found.state === "connected", `${device} is ${found.state}: ${found.problem ?? ""}`);
+      phone = found;
       meta.transport = phone.adb ? `this computer's adb (${phone.adb})` : "CodeDroid's relay";
       if (relay) expect(!phone.adb, `--relay, yet the daemon reaches the phone over adb (${phone.adb})`);
+      else expect(phone.adb, "--adb, yet the daemon reaches the phone through the relay: is it still on adb?");
     });
     if (!phone) throw new Error("Stopped: the phone is not connected.");
-    // Every call from here names the phone by id: a model several phones share would be ambiguous.
-    device = phone.id;
     Object.assign(meta, { deviceId: phone.id, model: phone.model });
 
-    serial ??= phone.adb ?? (await findSerial(adb, phone.id));
+    serial ??= await findSerial(adb, phone.id);
     if (serial) {
       try {
         const state = await phoneState(adb, serial);
@@ -442,12 +553,12 @@ async function main() {
     for (const tool of tools) {
       if (!COVERED.includes(tool) && !(tool in SKIPPED)) results.push({ id: "-", tool, what: "not in this suite", outcome: "fail", detail: "add a check, or a reason in SKIPPED", ms: 0 });
     }
-    await finish({ evidence, meta, logcat, adb, serial, relay, runs, outDir });
+    return await finish({ evidence, meta, logcat, adb, serial, link, outDir, rerunBase });
   }
 }
 
 /** Writes the evidence: logcat and its windows, the report, summary.json and TRIAGE.md. */
-async function finish({ evidence, meta, logcat, adb, serial, relay, runs, outDir }) {
+async function finish({ evidence, meta, logcat, adb, serial, link, outDir, rerunBase }) {
   if (logcat) {
     await logcat.stop();
     evidence.write("codedroid.txt", logcat.ofApp(logcat.lines()).join("\n"));
@@ -469,22 +580,21 @@ async function finish({ evidence, meta, logcat, adb, serial, relay, runs, outDir
     }
   }
   const failed = [...new Set(results.filter((r) => r.outcome === "fail").map((r) => r.tool))];
-  const rerun = `npm run test:live -- ${meta.deviceId ?? "<device>"}${relay ? " --relay" : ""} --only=${failed.join(",")}`;
+  const rerun = `${rerunBase} --only=${failed.join(",")}`;
   evidence.write("report.txt", report());
   evidence.write("summary.json", JSON.stringify({ ...meta, results }, null, 2));
   evidence.write("TRIAGE.md", triage({ meta, results, failures, rerun }));
-  if (outDir.startsWith(runs)) {
-    fs.rmSync(path.join(runs, "latest"), { force: true });
-    fs.symlinkSync(path.basename(outDir), path.join(runs, "latest"));
-  }
-  console.log(`\nEvidence: ${path.relative(process.cwd(), outDir)}/TRIAGE.md`);
-  process.exit(results.some((r) => r.outcome === "fail") ? 1 : 0);
+  const count = (o) => results.filter((r) => r.outcome === o).length;
+  return { link, outDir, failed: failed.length > 0, counts: `${count("pass")} passed, ${count("fail")} failed, ${count("skip")} skipped` };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main().catch((e) => {
-    report();
-    console.error(e.message);
-    process.exit(1);
-  });
+  main().then(
+    (code) => process.exit(code),
+    (e) => {
+      if (results.length) report();
+      console.error(e.message);
+      process.exit(1);
+    },
+  );
 }
