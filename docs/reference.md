@@ -8,6 +8,9 @@ The agent can interact with the phone one step at a time or use `run_task` to de
 to CodeDroid's agent. `run_task` returns a task ID. Use `get_task` to wait for completion and
 read progress, or `cancel_task` to stop the task.
 
+Every tool's parameters, as clients see them, are in [tools.md](tools.md), generated from the
+tool definitions.
+
 | Tool | Description |
 | --- | --- |
 | `get_screen` | Read the current app and screen as numbered accessibility elements; optionally include a screenshot. |
@@ -26,7 +29,8 @@ read progress, or `cancel_task` to stop the task.
 | `notifications` | Read the notification shade (opened, read, closed). |
 | `device_info` | Inspect the device model, Android version, user, screen, lock state, CodeDroid readiness, and whether it is free (`status`, `lease`). |
 | `claim_device`, `release_device` | Hold the phone for one job, so no other agent or computer acts on it, and let it go. See [Shared phones](#shared-phones-claims-and-status). |
-| `run_task`, `get_task`, `cancel_task` | Start, monitor, or cancel a task run by CodeDroid's agent. |
+| `run_task`, `get_task`, `answer_task`, `cancel_task` | Start a task run by CodeDroid's agent, follow it, answer its question, or cancel it. |
+| `save_tests`, `save_e2e_tests` | Save UI test cases, or an e2e suite's approved phone cases, as the user's private test skills on the phone. |
 | `install_apk` | Install an APK from this computer through CodeDroid's connection, with no cable or shared network. |
 | `adb` | Run local adb commands against the phone attached to this computer. Turn off with `--no-adb` or `CODEDROID_MCP_ADB=0`. |
 | `codedroid_devices` | List the phones (id, model, server), whether each is connected, and its status: `available`, `in_use` (who holds it) or `offline`, asked of each phone now (connecting to one with no link, for a few seconds at most). |
@@ -938,6 +942,15 @@ contract tests from `CodeDroid-app/`:
 
 These tests export `test/fixtures/phone-tools.json` and run `test/phone-contract.mjs` against
 the app's MCP server through a test relay.
+
+`docs/tools.md` is generated from the daemon's `tools/list` (with the phone's tools from that
+fixture). After changing a tool, run `npm run docs:tools`; `npm test` fails while it is stale, while
+the Tools table above leaves a tool out, or while the live suite neither checks nor skips one.
+
+To check every tool on a real phone, run the live suite with `npm run test:live`. How to run it,
+what each check does, and what a failed run leaves to triage are in
+[test/live/README.md](../test/live/README.md). Run it over adb and through the relay before a
+release that touches the links or the phone's tools.
 
 ### Release
 
